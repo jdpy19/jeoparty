@@ -1,0 +1,159 @@
+defmodule JeopartyWeb.PartyLive.ShowTest do
+  use JeopartyWeb.ConnCase
+
+  import Jeoparty.AccountsFixtures
+  import Phoenix.LiveViewTest
+
+  alias Jeoparty.Accounts.Scope
+  alias Jeoparty.Parties
+
+  test "host builds and manages the game queue from the party page", %{conn: conn} do
+    host = user_fixture()
+    {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Quiz night"})
+
+    {:ok, view, _html} =
+      conn
+      |> log_in_user(host)
+      |> live(~p"/party/#{party.code}")
+
+    assert has_element?(view, "#active-game-card[class*='lg:row-start-1']")
+    assert has_element?(view, "#host-controls[class*='lg:row-start-2']")
+
+    assert has_element?(
+             view,
+             "#game-queue-card[class*='lg:col-start-1'][class*='lg:row-start-3']"
+           )
+
+    assert has_element?(
+             view,
+             "#leaderboard-card[class*='lg:col-start-2'][class*='lg:row-start-3']"
+           )
+
+    refute has_element?(view, "#game-deck-form")
+
+    view
+    |> form("#queue-game-form")
+    |> render_change(game: %{game_mode: "jeopardy"})
+
+    assert has_element?(view, "#game-deck-form")
+
+    view
+    |> form("#queue-game-form", game: %{game_mode: "click_race"})
+    |> render_submit()
+
+    view
+    |> form("#queue-game-form", game: %{game_mode: "fastest_finger"})
+    |> render_submit()
+
+    assert has_element?(view, "#game-queue", "Click race")
+    assert has_element?(view, "#game-queue", "Fastest finger")
+    assert has_element?(view, "#game-queue-count", "2 queued")
+    assert has_element?(view, "#active-game-card", "On deck")
+    assert has_element?(view, "#active-game-mode", "Click race")
+
+    view |> element("#remove-queued-game-1") |> render_click()
+    assert Parties.get_party_by_code(party.code).game_queue == ["click_race"]
+
+    view |> element("#prepare-next-game-button") |> render_click()
+
+    prepared_party = Parties.get_party_by_code(party.code)
+    assert prepared_party.game_armed
+    assert prepared_party.game_mode == "click_race"
+    assert prepared_party.game_queue == []
+    assert has_element?(view, "#active-game-card")
+    assert has_element?(view, "#active-game-mode", "Click race")
+    assert has_element?(view, "#cancel-game-button")
+
+    view
+    |> form("#queue-game-form", game: %{game_mode: "fastest_finger"})
+    |> render_submit()
+
+    assert has_element?(view, "#skip-to-next-game-button")
+
+    view |> element("#skip-to-next-game-button") |> render_click()
+
+    skipped_party = Parties.get_party_by_code(party.code)
+    assert skipped_party.game_armed
+    assert skipped_party.game_mode == "fastest_finger"
+    assert skipped_party.game_queue == []
+  end
+
+  test "lets the host start the game that is on deck", %{conn: conn} do
+    host = user_fixture()
+    {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Quiz night"})
+    {:ok, party} = Parties.enqueue_game(party, host.id, "click_race")
+
+    {:ok, view, _html} =
+      conn
+      |> log_in_user(host)
+      |> live(~p"/party/#{party.code}")
+
+    assert has_element?(view, "#active-game-card", "On deck")
+    assert has_element?(view, "#active-game-card #open-game-screen-link.bg-success")
+    refute has_element?(view, "#lobby-controls #open-game-screen-link")
+    view |> element("#open-game-screen-link") |> render_click()
+
+    assert_redirect(view, ~p"/party/#{party.code}/game")
+    prepared_party = Parties.get_party_by_code(party.code)
+    assert prepared_party.game_armed
+    assert prepared_party.game_mode == "click_race"
+  end
+
+  test "canceling a game returns every game screen to lobby mode", %{conn: conn} do
+    host = user_fixture()
+    player = user_fixture()
+    {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Quiz night"})
+    {:ok, _member} = Parties.join_party(Scope.for_user(player), party.code, "Player One")
+    {:ok, party} = Parties.start_game(party, host.id, "recently_knighted")
+    {:ok, _party} = Parties.go_game(party, host.id)
+
+    {:ok, player_view, _html} =
+      conn |> log_in_user(player) |> live(~p"/party/#{party.code}/game")
+
+    {:ok, host_game_view, _html} =
+      conn |> recycle() |> log_in_user(host) |> live(~p"/party/#{party.code}/game")
+
+    {:ok, host_lobby_view, _html} =
+      conn |> recycle() |> log_in_user(host) |> live(~p"/party/#{party.code}")
+
+    assert has_element?(player_view, "#knight-player-view")
+    refute has_element?(host_game_view, "#host-lobby-mode")
+
+    host_lobby_view |> element("#cancel-game-button") |> render_click()
+    _ = :sys.get_state(player_view.pid)
+    _ = :sys.get_state(host_game_view.pid)
+
+    assert has_element?(player_view, "#game-player-waiting #lobby-click-button")
+    refute has_element?(player_view, "#knight-player-view")
+    assert has_element?(host_game_view, "#host-lobby-mode")
+  end
+
+  test "host can open and close the mobile QR code from the party code", %{conn: conn} do
+    host = user_fixture()
+    {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Quiz night"})
+
+    {:ok, view, _html} =
+      conn
+      |> log_in_user(host)
+      |> live(~p"/party/#{party.code}")
+
+    assert has_element?(
+             view,
+             "#party-qr[class*='hidden'] svg[viewBox='0 0 200 200'][preserveAspectRatio='xMidYMid meet']"
+           )
+
+    assert has_element?(view, "#mobile-party-code-qr-trigger[class*='sm:hidden']")
+    refute has_element?(view, "#mobile-party-qr-modal")
+
+    view |> element("#mobile-party-code-qr-trigger") |> render_click()
+
+    assert has_element?(
+             view,
+             "#mobile-party-qr-modal[aria-label='Close party QR code'] svg[viewBox='0 0 200 200']"
+           )
+
+    view |> element("#mobile-party-qr-modal") |> render_click()
+
+    refute has_element?(view, "#mobile-party-qr-modal")
+  end
+end

@@ -1,0 +1,36 @@
+<Layouts.app
+  flash={@flash}
+  current_scope={@current_scope}
+  hide_navbar={not @host? || @host_mobile_mode}
+>
+  <GameScreenComponents.page
+    host?={@host?}
+    host_mobile_mode={@host_mobile_mode}
+    party={@party}
+    first_click={@first_click}
+    latest_round={@latest_round}
+    current_member={@current_member}
+    current_rank={@current_rank}
+    current_click_at={@current_click_at}
+    current_fast_result={@current_fast_result}
+    editing_identity={@editing_identity}
+    current_scope={@current_scope}
+    avatar_collection={@avatar_collection}
+    avatar_collection_form={@avatar_collection_form}
+    profile_form={@profile_form}
+    go_timer={@go_timer}
+    go_deadline_at_ms={@go_deadline_at_ms}
+    gamepad_type={@gamepad_type}
+    streams={@streams}
+    members={@members}
+    jeopardy_session={@jeopardy_session}
+    jeopardy_active_attempt={@jeopardy_active_attempt}
+    jeopardy_daily_double={@jeopardy_daily_double}
+    jeopardy_daily_double_member={@jeopardy_daily_double_member}
+    jeopardy_daily_double_max_wager={@jeopardy_daily_double_max_wager}
+    jeopardy_clue_picker={@jeopardy_clue_picker}
+    jeopardy_completed_question_ids={@jeopardy_completed_question_ids}
+    jeopardy_board_complete={@jeopardy_board_complete}
+    daily_double_wager_form={@daily_double_wager_form}
+  />
+</Layouts.app>

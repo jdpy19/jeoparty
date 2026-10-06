@@ -1,0 +1,37 @@
+[tools]
+elixir = "1.20.4"
+
+# The shared Postgres (`pgdev`) is on the host. This app has its own databases
+# on that instance: jeoparty_dev and jeoparty_test.
+
+[tasks.setup]
+description = "Install deps, create the database, migrate"
+depends = ["deps"]
+run = [
+  "set -a; . ./.env; set +a; mix ecto.create",
+  "set -a; . ./.env; set +a; mix ecto.migrate",
+]
+
+[tasks.deps]
+description = "Fetch Elixir dependencies"
+run = "mix deps.get"
+
+[tasks.serve]
+description = "Start the app natively on PORT (default 4004)"
+run = "set -a; . ./.env; set +a; PORT=${PORT:-${APP_PORT:-4004}} PHX_SERVER=true mix phx.server"
+
+[tasks.db-reset]
+description = "Drop, recreate and migrate this app's database (destroys data)"
+run = [
+  "set -a; . ./.env; set +a; mix ecto.drop",
+  "set -a; . ./.env; set +a; mix ecto.create",
+  "set -a; . ./.env; set +a; mix ecto.migrate",
+]
+
+[tasks.test]
+description = "Run the test suite"
+run = "set -a; . ./.env; set +a; mix test"
+
+[tasks.seed]
+description = "Seed the development database"
+run = "set -a; . ./.env; set +a; mix run priv/repo/seeds.exs"
