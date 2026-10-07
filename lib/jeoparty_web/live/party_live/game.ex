@@ -257,6 +257,15 @@ defmodule JeopartyWeb.PartyLive.Game do
     end
   end
 
+  def handle_event("play_knight_again", _params, socket) do
+    socket = cancel_knight_finalization(socket)
+
+    case Knight.play_again(socket.assigns.party, socket.assigns.current_scope.user.id) do
+      {:ok, _party} -> {:noreply, refresh_game(socket)}
+      _ -> {:noreply, put_flash(socket, :error, "The next knight round could not be started.")}
+    end
+  end
+
   def handle_event("go_game", _params, socket) do
     if socket.assigns.party.game_armed && delayed_start?(socket.assigns.party) do
       schedule_delayed_go(socket)
@@ -537,6 +546,11 @@ defmodule JeopartyWeb.PartyLive.Game do
     daily_double_started? = Jeopardy.daily_double_started?(socket, jeopardy_session)
     jeopardy_attempts = Jeopardy.attempts(party, jeopardy_session)
     jeopardy_active_attempt = Enum.find(jeopardy_attempts, &(&1.result == "pending"))
+
+    jeopardy_buzz_started? =
+      Map.has_key?(socket.assigns, :jeopardy_active_attempt) and
+        is_nil(socket.assigns.jeopardy_active_attempt) and not is_nil(jeopardy_active_attempt)
+
     jeopardy_late_attempts = Jeopardy.late_attempts(jeopardy_attempts, jeopardy_active_attempt)
     jeopardy_buzz_reset = is_nil(jeopardy_active_attempt) and jeopardy_attempts != []
     jeopardy_current_category = Jeopardy.current_category(jeopardy_session)
@@ -615,7 +629,10 @@ defmodule JeopartyWeb.PartyLive.Game do
         socket
       end
 
-    socket = push_knight_state(socket, Knight.state_payload(party, user_id))
+    socket =
+      socket
+      |> push_knight_state(Knight.state_payload(party, user_id))
+      |> push_jeopardy_buzz_sound(jeopardy_buzz_started?)
 
     if race_started? do
       push_event(socket, "race-started", %{game_mode: party.game_mode})
@@ -646,10 +663,26 @@ defmodule JeopartyWeb.PartyLive.Game do
     end
   end
 
+  defp cancel_knight_finalization(%{assigns: %{knight_finalize_timer: nil}} = socket),
+    do: socket
+
+  defp cancel_knight_finalization(socket) do
+    Process.cancel_timer(socket.assigns.knight_finalize_timer, async: false, info: false)
+    assign(socket, :knight_finalize_timer, nil)
+  end
+
   defp push_knight_state(socket, {:ok, battle_state}),
     do: push_event(socket, "knight-state", battle_state)
 
   defp push_knight_state(socket, :ignore), do: socket
+
+  defp push_jeopardy_buzz_sound(
+         %{assigns: %{host?: true, host_mobile_mode: false}} = socket,
+         true
+       ),
+       do: push_event(socket, "jeopardy-buzzed", %{})
+
+  defp push_jeopardy_buzz_sound(socket, _buzz_started?), do: socket
 
   defp subscribe_to_party(socket, party) do
     if connected?(socket), do: Phoenix.PubSub.subscribe(Jeoparty.PubSub, Parties.topic(party))

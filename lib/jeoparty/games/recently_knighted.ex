@@ -27,6 +27,10 @@ defmodule Jeoparty.Games.RecentlyKnighted do
   @heal_radius 25
   @heal_amount 20
   @heal_cooldown_ms 15_000
+  @dragon_health 1_200
+  @dragon_guarded_damage 1
+  @dragon_teamwork_window_ms 4_000
+  @dragon_armor_break_ms 6_000
   @joystick_step 2.4
   @direction_step 3
   @position_min 8.0
@@ -126,10 +130,12 @@ defmodule Jeoparty.Games.RecentlyKnighted do
 
     %{
       "players" => players,
+      "player_stats" =>
+        Map.new(players, fn {member_id, _player} -> {member_id, empty_stats()} end),
       "map" => map,
       "status" => "active",
       "winner_team" => nil,
-      "team_stats" => %{"red" => empty_team_stats(), "blue" => empty_team_stats()}
+      "team_stats" => %{"red" => empty_stats(), "blue" => empty_stats()}
     }
   end
 
@@ -178,13 +184,18 @@ defmodule Jeoparty.Games.RecentlyKnighted do
 
   def summon_dragon_state(state) do
     if is_nil(get_in(state, ["dragon", "status"])) do
+      {dragon_x, dragon_y} = dragon_spawn(state["map"])
+
       {:ok,
        Map.put(state, "dragon", %{
          "status" => "active",
          "phase" => "active",
-         "health" => 300,
-         "x" => 50,
-         "y" => 18
+         "health" => @dragon_health,
+         "max_health" => @dragon_health,
+         "team_hits" => %{},
+         "armor_broken_until" => nil,
+         "x" => dragon_x,
+         "y" => dragon_y
        })}
     else
       {:error, :not_available}
@@ -334,6 +345,7 @@ defmodule Jeoparty.Games.RecentlyKnighted do
     team_slot = div(index, 2)
 
     %{
+      "member_id" => member.id,
       "user_id" => member.user_id,
       "username" => member.username,
       "avatar" => member.user.avatar,
@@ -411,6 +423,7 @@ defmodule Jeoparty.Games.RecentlyKnighted do
 
     state
     |> put_in(["players", player_key], fallen_player)
+    |> increment_player_stat(player["member_id"], "deaths", 1)
     |> increment_team_stat(player["team"], "deaths", 1)
     |> put_in(["last_event"], %{
       "id" => System.unique_integer([:positive]),
@@ -542,10 +555,10 @@ defmodule Jeoparty.Games.RecentlyKnighted do
         |> Map.put("last_attack_at", DateTime.to_iso8601(now))
       )
 
-    damage_nearest_enemy(state, attacker_key, draw_strength)
+    damage_nearest_enemy(state, attacker_key, draw_strength, now)
   end
 
-  defp damage_nearest_enemy(state, attacker_key, draw_strength) do
+  defp damage_nearest_enemy(state, attacker_key, draw_strength, now) do
     attacker = state["players"][attacker_key]
     {damage, range} = attack_power(attacker["weapon"], draw_strength)
 
@@ -554,15 +567,25 @@ defmodule Jeoparty.Games.RecentlyKnighted do
         missed_attack(state, attacker, range, draw_strength)
 
       {:dragon, dragon} ->
+        {dragon, damage, armor_broken?} = damage_dragon(dragon, attacker, damage, now)
         dragon_health = max(dragon["health"] - damage, 0)
         dragon_status = if dragon_health == 0, do: "defeated", else: "active"
 
-        state
-        |> put_in(["dragon"], %{dragon | "health" => dragon_health, "status" => dragon_status})
-        |> put_in(
-          ["last_event"],
-          attack_event(attacker, dragon, "dragon_hit", damage, "Dragon", range, draw_strength)
-        )
+        updated_state =
+          state
+          |> put_in(["dragon"], %{dragon | "health" => dragon_health, "status" => dragon_status})
+          |> record_damage_to_dragon(attacker, damage)
+          |> put_in(
+            ["last_event"],
+            attack_event(attacker, dragon, "dragon_hit", damage, "Dragon", range, draw_strength)
+            |> Map.put("dragon_armor", if(armor_broken?, do: "broken", else: "guarded"))
+          )
+
+        if dragon_status == "defeated" do
+          %{updated_state | "status" => "winner", "winner_team" => "purple"}
+        else
+          updated_state
+        end
 
       {target_key, target} ->
         damage = if target["blocking"], do: div(damage, 2), else: damage
@@ -643,7 +666,8 @@ defmodule Jeoparty.Games.RecentlyKnighted do
       "attacker_y" => attacker["y"],
       "target_x" => endpoint["x"],
       "target_y" => endpoint["y"],
-      "embedded" => endpoint["blocked"]
+      "embedded" => endpoint["blocked"],
+      "settles_in_grass" => not endpoint["blocked"]
     })
   end
 
@@ -676,7 +700,7 @@ defmodule Jeoparty.Games.RecentlyKnighted do
     case state["dragon"] do
       %{"status" => "active", "health" => health} = dragon when health > 0 ->
         if distance(attacker, dragon) <= range and target_in_attack_arc?(attacker, dragon) and
-             Maps.clear_attack_path?(state["map"], attacker, dragon),
+             Maps.clear_attack_path?(state["map"], attacker, dragon, attacker["weapon"]),
            do: {:dragon, dragon}
 
       _ ->
@@ -777,7 +801,7 @@ defmodule Jeoparty.Games.RecentlyKnighted do
     |> Enum.map(fn {key, player} -> {key, player, distance(attacker, player)} end)
     |> Enum.filter(fn {_key, player, target_distance} ->
       target_distance <= range and target_in_attack_arc?(attacker, player) and
-        Maps.clear_attack_path?(state["map"], attacker, player)
+        Maps.clear_attack_path?(state["map"], attacker, player, attacker["weapon"])
     end)
     |> Enum.min_by(fn {_key, _player, target_distance} -> target_distance end, fn -> nil end)
     |> case do
@@ -790,6 +814,66 @@ defmodule Jeoparty.Games.RecentlyKnighted do
     state["players"]
     |> Enum.filter(fn {_key, player} -> player["health"] > 0 end)
     |> Enum.min_by(fn {_key, player} -> player["health"] end, fn -> nil end)
+  end
+
+  defp dragon_spawn(%{"id" => "river_bridge"}), do: {50, 50}
+
+  defp dragon_spawn(map) do
+    [{50, 18}, {50, 30}, {35, 24}, {65, 24}, {50, 50}]
+    |> Enum.find(fn {x, y} ->
+      not Maps.lethal_position?(map, x, y) and not Maps.movement_blocked?(map, x, y)
+    end)
+    |> then(&(&1 || {50, 50}))
+  end
+
+  defp damage_dragon(dragon, attacker, damage, now) do
+    team = attacker["team"]
+    other_team = if team == "red", do: "blue", else: "red"
+    team_hits = Map.put(dragon["team_hits"] || %{}, team, DateTime.to_iso8601(now))
+    armor_already_broken? = timestamp_in_future?(dragon["armor_broken_until"], now)
+
+    partner_hit_recently? =
+      timestamp_recent?(team_hits[other_team], now, @dragon_teamwork_window_ms)
+
+    armor_broken? = armor_already_broken? or partner_hit_recently?
+
+    armor_broken_until =
+      if partner_hit_recently? do
+        now
+        |> DateTime.add(@dragon_armor_break_ms, :millisecond)
+        |> DateTime.to_iso8601()
+      else
+        dragon["armor_broken_until"]
+      end
+
+    dragon =
+      dragon
+      |> Map.put("team_hits", team_hits)
+      |> Map.put("armor_broken_until", armor_broken_until)
+
+    {dragon, if(armor_broken?, do: damage, else: @dragon_guarded_damage), armor_broken?}
+  end
+
+  defp timestamp_recent?(nil, _now, _window_ms), do: false
+
+  defp timestamp_recent?(timestamp, now, window_ms) do
+    case DateTime.from_iso8601(timestamp) do
+      {:ok, recorded_at, _offset} ->
+        elapsed = DateTime.diff(now, recorded_at, :millisecond)
+        elapsed >= 0 and elapsed <= window_ms
+
+      _ ->
+        false
+    end
+  end
+
+  defp timestamp_in_future?(nil, _now), do: false
+
+  defp timestamp_in_future?(timestamp, now) do
+    case DateTime.from_iso8601(timestamp) do
+      {:ok, expires_at, _offset} -> DateTime.compare(expires_at, now) == :gt
+      _ -> false
+    end
   end
 
   defp dragon_attack_action(true, _missed), do: "blocked_dragon_attack"
@@ -817,31 +901,57 @@ defmodule Jeoparty.Games.RecentlyKnighted do
     :math.sqrt(:math.pow(first["x"] - second["x"], 2) + :math.pow(first["y"] - second["y"], 2))
   end
 
-  defp empty_team_stats do
+  defp empty_stats do
     %{"kills" => 0, "deaths" => 0, "damage_given" => 0, "damage_taken" => 0}
   end
 
   defp record_player_damage(state, attacker, target, damage) do
     state
+    |> increment_player_stat(attacker["member_id"], "damage_given", damage)
+    |> increment_player_stat(target["member_id"], "damage_taken", damage)
     |> increment_team_stat(attacker["team"], "damage_given", damage)
     |> increment_team_stat(target["team"], "damage_taken", damage)
-    |> record_elimination(attacker["team"], target, damage)
+    |> record_elimination(attacker, target, damage)
   end
 
   defp record_dragon_damage(state, target, damage) do
     state
+    |> increment_player_stat(target["member_id"], "damage_taken", damage)
     |> increment_team_stat(target["team"], "damage_taken", damage)
     |> record_elimination(nil, target, damage)
   end
 
-  defp record_elimination(state, attacking_team, %{"health" => health} = target, damage)
+  defp record_damage_to_dragon(state, attacker, damage) do
+    state
+    |> increment_player_stat(attacker["member_id"], "damage_given", damage)
+    |> increment_team_stat(attacker["team"], "damage_given", damage)
+  end
+
+  defp record_elimination(state, attacker, %{"health" => health} = target, damage)
        when damage > 0 and damage >= health do
     state
-    |> increment_team_stat(attacking_team, "kills", 1)
+    |> increment_player_stat(attacker && attacker["member_id"], "kills", 1)
+    |> increment_player_stat(target["member_id"], "deaths", 1)
+    |> increment_team_stat(attacker && attacker["team"], "kills", 1)
     |> increment_team_stat(target["team"], "deaths", 1)
   end
 
-  defp record_elimination(state, _attacking_team, _target, _damage), do: state
+  defp record_elimination(state, _attacker, _target, _damage), do: state
+
+  defp increment_player_stat(state, nil, _stat, _amount), do: state
+
+  defp increment_player_stat(state, member_id, stat, amount) do
+    member_key = to_string(member_id)
+
+    stats =
+      state
+      |> get_in(["player_stats", member_key])
+      |> then(&Map.merge(empty_stats(), &1 || %{}))
+      |> Map.update!(stat, fn current -> current + amount end)
+
+    player_stats = Map.put(state["player_stats"] || %{}, member_key, stats)
+    Map.put(state, "player_stats", player_stats)
+  end
 
   defp increment_team_stat(state, nil, _stat, _amount), do: state
 
@@ -849,7 +959,7 @@ defmodule Jeoparty.Games.RecentlyKnighted do
     stats =
       state
       |> get_in(["team_stats", team])
-      |> then(&Map.merge(empty_team_stats(), &1 || %{}))
+      |> then(&Map.merge(empty_stats(), &1 || %{}))
       |> Map.update!(stat, fn current -> current + amount end)
 
     team_stats = Map.put(state["team_stats"] || %{}, team, stats)
@@ -857,6 +967,14 @@ defmodule Jeoparty.Games.RecentlyKnighted do
   end
 
   defp complete_if_won(state) do
+    if state["winner_team"] do
+      state
+    else
+      complete_if_one_team_remains(state)
+    end
+  end
+
+  defp complete_if_one_team_remains(state) do
     teams = state["players"] |> Map.values() |> Enum.map(& &1["team"]) |> Enum.uniq()
 
     alive_teams =
@@ -866,8 +984,14 @@ defmodule Jeoparty.Games.RecentlyKnighted do
       |> Enum.map(& &1["team"])
       |> Enum.uniq()
 
-    case {teams, alive_teams} do
-      {[_first_team, _second_team | _rest], [winner_team]} ->
+    case {get_in(state, ["dragon", "status"]), teams, alive_teams} do
+      {"active", _teams, []} ->
+        %{state | "status" => "winner", "winner_team" => "dragon"}
+
+      {"active", _teams, _surviving_teams} ->
+        state
+
+      {_dragon_status, [_first_team, _second_team | _rest], [winner_team]} ->
         %{state | "status" => "winner", "winner_team" => winner_team}
 
       _ ->

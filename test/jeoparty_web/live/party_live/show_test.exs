@@ -62,6 +62,8 @@ defmodule JeopartyWeb.PartyLive.ShowTest do
     assert prepared_party.game_queue == []
     assert has_element?(view, "#active-game-card")
     assert has_element?(view, "#active-game-mode", "Click race")
+    assert has_element?(view, "#active-game-card #open-game-screen-link", "Let’s get started!")
+    refute has_element?(view, "#lobby-controls #open-game-screen-link")
     assert has_element?(view, "#cancel-game-button")
 
     view

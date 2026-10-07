@@ -82,7 +82,6 @@ defmodule JeopartyWeb.PartyLive.PartyComponents do
     >
       <:actions>
         <button
-          :if={not @party.game_started && not @party.game_armed}
           id="open-game-screen-link"
           type="button"
           phx-click="open_game_screen"

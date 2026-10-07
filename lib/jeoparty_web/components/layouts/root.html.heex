@@ -13,7 +13,12 @@
       rel="stylesheet"
       href={versioned_asset_path(~p"/assets/css/app.css", "assets/css/app.css")}
     />
-    <script defer phx-track-static type="text/javascript" src={~p"/assets/js/app.js"}>
+    <script
+      defer
+      phx-track-static
+      type="text/javascript"
+      src={versioned_asset_path(~p"/assets/js/app.js", "assets/js/app.js")}
+    >
     </script>
     <script>
       (() => {

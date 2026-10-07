@@ -61,10 +61,10 @@ defmodule Jeoparty.Games.RecentlyKnighted.Maps do
     %{
       "id" => "river_bridge",
       "name" => "River Bridge",
-      "bridge" => %{"x" => 44, "y" => 43, "width" => 12, "height" => 14},
+      "bridge" => %{"x" => 44, "y" => 42, "width" => 12, "height" => 16},
       "obstacles" => [
-        river_bank("river-north", 8, 35),
-        river_bank("river-south", 57, 35)
+        river_bank("river-north", 8, 34),
+        river_bank("river-south", 58, 34)
       ]
     }
   end
@@ -85,11 +85,11 @@ defmodule Jeoparty.Games.RecentlyKnighted.Maps do
     end)
   end
 
-  def clear_attack_path?(nil, _attacker, _target), do: true
+  def clear_attack_path?(nil, _attacker, _target, _weapon), do: true
 
-  def clear_attack_path?(map, attacker, target) do
+  def clear_attack_path?(map, attacker, target, weapon) do
     map
-    |> attack_blockers()
+    |> attack_blockers(weapon)
     |> Enum.all?(fn obstacle -> is_nil(segment_entry(attacker, target, obstacle)) end)
   end
 
@@ -129,13 +129,15 @@ defmodule Jeoparty.Games.RecentlyKnighted.Maps do
     }
   end
 
-  defp attack_blockers(map) do
-    Enum.filter(map["obstacles"] || [], & &1["blocks_attacks"])
+  defp attack_blockers(map, weapon) do
+    Enum.filter(map["obstacles"] || [], fn obstacle ->
+      obstacle["blocks_attacks"] or (weapon != "bow" and obstacle["kind"] == "river")
+    end)
   end
 
   defp nearest_blocker_entry(map, attacker, destination) do
     map
-    |> attack_blockers()
+    |> attack_blockers("bow")
     |> Enum.map(&segment_entry(attacker, destination, &1))
     |> Enum.reject(&is_nil/1)
     |> Enum.min(fn -> nil end)

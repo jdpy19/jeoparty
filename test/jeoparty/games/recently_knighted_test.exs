@@ -15,6 +15,13 @@ defmodule Jeoparty.Games.RecentlyKnightedTest do
     assert state["players"]["2"]["team"] == "blue"
     assert state["players"]["2"]["x"] == 80
 
+    assert state["player_stats"]["1"] == %{
+             "kills" => 0,
+             "deaths" => 0,
+             "damage_given" => 0,
+             "damage_taken" => 0
+           }
+
     assert state["team_stats"]["red"] == %{
              "kills" => 0,
              "deaths" => 0,
@@ -23,16 +30,49 @@ defmodule Jeoparty.Games.RecentlyKnightedTest do
            }
   end
 
-  test "alternates seeded open fields with the two-knight-wide river bridge" do
-    assert %{"id" => "open_field", "obstacles" => walls} = Maps.for_round(1, 12)
+  test "selects maps randomly per round while keeping every client's choice deterministic" do
+    map_ids = Enum.map(1..20, &Maps.for_round(&1, 12)["id"])
+    assert "open_field" in map_ids
+    assert "river_bridge" in map_ids
+    assert Maps.for_round(7, 12) == Maps.for_round(7, 12)
+
+    assert %{"id" => "open_field", "obstacles" => walls} = Maps.open_field(12)
     assert [_, _, _, _] = walls
     assert Enum.all?(walls, &(&1["kind"] == "stone_wall" and &1["blocks_attacks"]))
 
-    assert %{"id" => "river_bridge"} = bridge = Maps.for_round(2, 12)
-    assert Maps.movement_blocked?(bridge, 50, 43)
-    refute Maps.movement_blocked?(bridge, 50, 44.1)
-    refute Maps.movement_blocked?(bridge, 50, 55.9)
-    assert Maps.movement_blocked?(bridge, 50, 57)
+    assert %{"id" => "river_bridge", "bridge" => bridge_geometry} = bridge = Maps.bridge()
+    assert bridge_geometry["height"] == 16
+
+    bridge_top = bridge_geometry["y"]
+    bridge_bottom = bridge_top + bridge_geometry["height"]
+
+    assert Maps.lethal_position?(bridge, 50, bridge_top)
+    refute Maps.lethal_position?(bridge, 50, bridge_top + 0.1)
+    refute Maps.lethal_position?(bridge, 50, bridge_bottom - 0.1)
+    assert Maps.lethal_position?(bridge, 50, bridge_bottom)
+  end
+
+  test "falling into the river is fatal while arrows can cross and swords cannot" do
+    red = member(1, "Red")
+    blue = member(2, "Blue")
+    bridge = Maps.bridge()
+    north_bank_red = %{"x" => 40, "y" => 30}
+    north_bank_blue = %{"x" => 60, "y" => 30}
+
+    assert Maps.clear_attack_path?(bridge, north_bank_red, north_bank_blue, "bow")
+    refute Maps.clear_attack_path?(bridge, north_bank_red, north_bank_blue, "sword")
+
+    fallen =
+      RecentlyKnighted.new_state([red, blue])
+      |> Map.put("map", bridge)
+      |> put_in(["players", "1", "x"], 42)
+      |> put_in(["players", "1", "y"], 30)
+      |> RecentlyKnighted.move(red, 1.0, 0.0)
+
+    assert fallen["players"]["1"]["health"] == 0
+    assert fallen["players"]["1"]["last_action"] == "river_fall"
+    assert fallen["last_event"]["type"] == "river_fall"
+    assert fallen["winner_team"] == "blue"
   end
 
   test "stone walls block movement and attacks" do
@@ -90,6 +130,22 @@ defmodule Jeoparty.Games.RecentlyKnightedTest do
 
     assert fired["last_event"]["type"] == "projectile_miss"
     assert fired["last_event"]["target_x"] < 25
+    assert fired["last_event"]["embedded"]
+    refute fired["last_event"]["settles_in_grass"]
+  end
+
+  test "missed arrows settle in the grass when nothing blocks their flight" do
+    archer = member(1, "Archer")
+
+    fired =
+      RecentlyKnighted.new_state([archer])
+      |> RecentlyKnighted.transition(archer, "y")
+      |> RecentlyKnighted.transition(archer, "a")
+      |> RecentlyKnighted.transition(archer, "a_release")
+
+    assert fired["last_event"]["type"] == "projectile_miss"
+    assert fired["last_event"]["settles_in_grass"]
+    refute fired["last_event"]["embedded"]
   end
 
   test "normalizes diagonal stick movement and updates facing" do
@@ -195,6 +251,20 @@ defmodule Jeoparty.Games.RecentlyKnightedTest do
              "damage_taken" => 20
            }
 
+    assert result["player_stats"]["1"] == %{
+             "kills" => 1,
+             "deaths" => 0,
+             "damage_given" => 20,
+             "damage_taken" => 0
+           }
+
+    assert result["player_stats"]["2"] == %{
+             "kills" => 0,
+             "deaths" => 1,
+             "damage_given" => 0,
+             "damage_taken" => 20
+           }
+
     assert result["last_event"]["damage"] == 20
   end
 
@@ -293,7 +363,7 @@ defmodule Jeoparty.Games.RecentlyKnightedTest do
     state = RecentlyKnighted.new_state([member(1, "Knight")])
 
     assert {:ok, state} = RecentlyKnighted.summon_dragon_state(state)
-    assert state["dragon"]["health"] == 300
+    assert state["dragon"]["health"] == 1_200
     assert {:error, :not_available} = RecentlyKnighted.summon_dragon_state(state)
 
     assert {:ok, state} = RecentlyKnighted.begin_dragon_attack_state(state)
@@ -303,6 +373,76 @@ defmodule Jeoparty.Games.RecentlyKnightedTest do
     assert state["dragon"]["phase"] == "active"
     assert state["players"]["1"]["health"] == 80
     assert state["team_stats"]["red"]["damage_taken"] == 20
+    assert state["player_stats"]["1"]["damage_taken"] == 20
+  end
+
+  test "the dragon remains safely on land on the river bridge map" do
+    {:ok, state} =
+      RecentlyKnighted.new_state([member(1, "Knight")])
+      |> Map.put("map", Maps.bridge())
+      |> RecentlyKnighted.summon_dragon_state()
+
+    dragon = state["dragon"]
+    assert {dragon["x"], dragon["y"]} == {50, 50}
+    refute Maps.lethal_position?(state["map"], dragon["x"], dragon["y"])
+  end
+
+  test "dragon armor requires both teams and defeating it creates a shared purple victory" do
+    red = member(1, "Red")
+    blue = member(2, "Blue")
+
+    {:ok, state} =
+      RecentlyKnighted.new_state([red, blue])
+      |> RecentlyKnighted.summon_dragon_state()
+
+    state =
+      state
+      |> put_in(["dragon", "x"], 50)
+      |> put_in(["dragon", "y"], 50)
+      |> put_in(["players", "1", "x"], 42)
+      |> put_in(["players", "1", "y"], 50)
+      |> put_in(["players", "1", "facing_x"], 1.0)
+      |> put_in(["players", "1", "facing_y"], 0.0)
+      |> put_in(["players", "2", "x"], 58)
+      |> put_in(["players", "2", "y"], 50)
+      |> put_in(["players", "2", "facing_x"], -1.0)
+      |> put_in(["players", "2", "facing_y"], 0.0)
+
+    guarded = RecentlyKnighted.transition(state, red, "a")
+    assert guarded["dragon"]["health"] == 1_199
+    assert guarded["last_event"]["dragon_armor"] == "guarded"
+
+    broken = RecentlyKnighted.transition(guarded, blue, "a")
+    assert broken["dragon"]["health"] == 1_174
+    assert broken["last_event"]["dragon_armor"] == "broken"
+
+    winning_state =
+      broken
+      |> put_in(["dragon", "health"], 25)
+      |> put_in(["players", "2", "last_attack_at"], nil)
+
+    winner = RecentlyKnighted.transition(winning_state, blue, "a")
+
+    assert winner["dragon"]["status"] == "defeated"
+    assert winner["winner_team"] == "purple"
+    assert winner["status"] == "winner"
+  end
+
+  test "the dragon wins only after every knight falls" do
+    red = member(1, "Red")
+    blue = member(2, "Blue")
+
+    {:ok, state} =
+      RecentlyKnighted.new_state([red, blue])
+      |> RecentlyKnighted.summon_dragon_state()
+
+    one_team_left = put_in(state, ["players", "2", "health"], 0)
+    continuing = RecentlyKnighted.transition(one_team_left, red, "b")
+    assert is_nil(continuing["winner_team"])
+
+    wiped = put_in(continuing, ["players", "1", "health"], 0)
+    defeated = RecentlyKnighted.transition(wiped, red, "b")
+    assert defeated["winner_team"] == "dragon"
   end
 
   test "stats initialize safely for battles started before stat tracking" do
@@ -312,11 +452,14 @@ defmodule Jeoparty.Games.RecentlyKnightedTest do
     result =
       RecentlyKnighted.new_state([attacker, defender])
       |> Map.delete("team_stats")
+      |> Map.delete("player_stats")
       |> put_in(["players", "2", "x"], 32)
       |> RecentlyKnighted.transition(attacker, "a")
 
     assert result["team_stats"]["red"]["damage_given"] == 25
     assert result["team_stats"]["blue"]["damage_taken"] == 25
+    assert result["player_stats"]["1"]["damage_given"] == 25
+    assert result["player_stats"]["2"]["damage_taken"] == 25
   end
 
   test "one defeated character does not end a round while their teammate lives" do

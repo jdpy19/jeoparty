@@ -772,7 +772,7 @@ defmodule Jeoparty.Parties do
       started_at: nil,
       match_wins: match_wins,
       match_status: "lobby",
-      battle_state: battle_state_for_new_round(party, party.game_mode)
+      battle_state: party.battle_state
     }
   end
 
@@ -887,6 +887,21 @@ defmodule Jeoparty.Parties do
     else
       {:error, :not_available}
     end
+  end
+
+  defp match_wins_after(
+         %{
+           game_mode: "recently_knighted",
+           match_wins: wins,
+           battle_state: %{"winner_team" => "purple"}
+         },
+         _winner
+       ) do
+    wins = wins || %{}
+
+    wins
+    |> Map.update("red", 1, &(&1 + 1))
+    |> Map.update("blue", 1, &(&1 + 1))
   end
 
   defp match_wins_after(%Party{match_wins: wins}, nil), do: wins || %{}

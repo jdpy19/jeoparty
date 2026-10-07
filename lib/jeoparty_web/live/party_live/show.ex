@@ -82,14 +82,6 @@ defmodule JeopartyWeb.PartyLive.Show do
               >
                 <.icon name="hero-cog-6-tooth" class="size-5" /> Settings
               </.link>
-              <.link
-                :if={@party.game_started || @party.game_armed}
-                id="open-game-screen-link"
-                navigate={~p"/party/#{@party.code}/game"}
-                class="btn btn-primary h-12 min-h-12 min-w-0 flex-1 max-w-[180px]"
-              >
-                Game screen <.icon name="hero-arrow-right" class="size-4" />
-              </.link>
             </div>
           </div>
 

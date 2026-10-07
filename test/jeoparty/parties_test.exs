@@ -282,7 +282,8 @@ defmodule Jeoparty.PartiesTest do
     assert updated_party.match_wins["red"] == 1
     assert Parties.match_wins_for(updated_party, first_player.id) == 1
     assert Parties.match_wins_for(updated_party, second_player.id) == 0
-    assert updated_party.battle_state["winner_team"] == nil
+    assert updated_party.battle_state["winner_team"] == "red"
+    assert updated_party.battle_state["player_stats"]
 
     assert [%{winner_member_id: winner_id, winner_team: "red"}] =
              Parties.list_round_history(updated_party)
@@ -308,6 +309,7 @@ defmodule Jeoparty.PartiesTest do
     assert party.match_wins == %{"red" => 1}
 
     {:ok, party} = Parties.go_game(party, host.id)
+    assert party.battle_state["winner_team"] == nil
     party = eliminate_knight(party, blue_member.id)
     {:ok, party} = RecentlyKnighted.finalize_round(party)
 
@@ -322,7 +324,7 @@ defmodule Jeoparty.PartiesTest do
     host = user_fixture()
     player = user_fixture()
     {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Knight night"})
-    {:ok, _member} = Parties.join_party(Scope.for_user(player), party.code, "Knight")
+    {:ok, member} = Parties.join_party(Scope.for_user(player), party.code, "Knight")
     {:ok, party} = Parties.start_game(party, host.id, "recently_knighted")
     {:ok, party} = Parties.go_game(party, host.id)
 
@@ -330,21 +332,50 @@ defmodule Jeoparty.PartiesTest do
     party = Repo.update!(Ecto.Changeset.change(party, battle_state: unobstructed_state))
 
     {:ok, party} = RecentlyKnighted.summon_dragon(party, host.id)
-    assert party.battle_state["dragon"]["health"] == 300
+    assert party.battle_state["dragon"]["health"] == 1_200
     assert {:error, :not_available} = RecentlyKnighted.summon_dragon(party, host.id)
 
-    {:ok, party} = RecentlyKnighted.input(party, player.id, "y")
+    dragon = party.battle_state["dragon"]
+    member_key = to_string(member.id)
 
-    party =
-      Enum.reduce(1..14, party, fn _, party ->
-        {:ok, party} = RecentlyKnighted.joystick(party, player.id, 0.68, -0.73)
-        party
-      end)
+    attack_ready_state =
+      party.battle_state
+      |> put_in(["players", member_key, "x"], dragon["x"] + 8)
+      |> put_in(["players", member_key, "y"], dragon["y"])
+      |> put_in(["players", member_key, "facing_x"], -1.0)
+      |> put_in(["players", member_key, "facing_y"], 0.0)
+
+    party = Repo.update!(Ecto.Changeset.change(party, battle_state: attack_ready_state))
 
     {:ok, party} = RecentlyKnighted.input(party, player.id, "a")
-    {:ok, party} = RecentlyKnighted.input(party, player.id, "a_release")
-    assert party.battle_state["dragon"]["health"] == 290
+    assert party.battle_state["dragon"]["health"] == 1_199
     assert party.battle_state["last_event"]["type"] == "dragon_hit"
+    assert party.battle_state["last_event"]["dragon_armor"] == "guarded"
+  end
+
+  test "defeating the dragon awards a match win to both teams" do
+    host = user_fixture()
+    red_player = user_fixture()
+    blue_player = user_fixture()
+    {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Knight night"})
+    {:ok, _member} = Parties.join_party(Scope.for_user(red_player), party.code, "Red Knight")
+    {:ok, _member} = Parties.join_party(Scope.for_user(blue_player), party.code, "Blue Knight")
+    {:ok, party} = Parties.start_game(party, host.id, "recently_knighted")
+    {:ok, party} = Parties.go_game(party, host.id)
+
+    shared_victory =
+      party.battle_state
+      |> Map.put("status", "winner")
+      |> Map.put("winner_team", "purple")
+      |> put_in(["dragon"], %{"status" => "defeated", "health" => 0})
+
+    party = Repo.update!(Ecto.Changeset.change(party, battle_state: shared_victory))
+    assert {:ok, party} = RecentlyKnighted.finalize_round(party)
+
+    assert party.match_wins == %{"blue" => 1, "red" => 1}
+    assert Parties.match_wins_for(party, red_player.id) == 1
+    assert Parties.match_wins_for(party, blue_player.id) == 1
+    assert [%{winner_team: "purple", winner_member_id: nil}] = Parties.list_round_history(party)
   end
 
   test "arming a new knight round clears the prior winner and summoned dragon" do

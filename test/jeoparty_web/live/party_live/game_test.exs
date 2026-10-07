@@ -8,6 +8,7 @@ defmodule JeopartyWeb.PartyLive.GameTest do
   alias Jeoparty.Accounts.Scope
   alias Jeoparty.Games
   alias Jeoparty.Games.Question
+  alias Jeoparty.Games.RecentlyKnighted
   alias Jeoparty.Parties
   alias Jeoparty.Parties.Click
   alias Jeoparty.Repo
@@ -130,6 +131,7 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     assert has_element?(host_view, "#knight-phaser-arena")
     refute has_element?(host_view, "#summon-dragon-button")
     assert has_element?(host_view, "#knight-phaser-arena[data-battle-state]")
+    assert has_element?(host_view, "#knight-phaser-arena[data-map-id]")
 
     host_view |> element("#toggle-host-mobile-mode") |> render_click()
     assert has_element?(host_view, "#host-remote-controls #summon-dragon-button")
@@ -137,6 +139,89 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     assert has_element?(player_view, "#knight-controller")
     refute has_element?(player_view, "#knight-phaser-arena")
     refute has_element?(player_view, "#knight-arena")
+  end
+
+  test "recently knighted keeps final stats on the host display after the match closes", %{
+    conn: conn
+  } do
+    host = user_fixture()
+    player = user_fixture()
+    {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Knight night"})
+    {:ok, _member} = Parties.join_party(Scope.for_user(player), party.code, "Knight")
+
+    battle_state =
+      party
+      |> Parties.list_members()
+      |> RecentlyKnighted.new_state()
+      |> Map.put("winner_team", "red")
+      |> Map.put("status", "winner")
+
+    party =
+      Repo.update!(
+        Ecto.Changeset.change(party,
+          game_mode: "recently_knighted",
+          game_started: false,
+          game_armed: false,
+          match_status: "complete",
+          battle_state: battle_state
+        )
+      )
+
+    {:ok, host_view, _html} =
+      conn
+      |> log_in_user(host)
+      |> live(~p"/party/#{party.code}/game")
+
+    assert has_element?(host_view, "#knight-round-summary")
+    assert has_element?(host_view, "#knight-host-winner", "Red team wins")
+    assert has_element?(host_view, "#play-knight-again-button", "Play Again")
+    refute has_element?(host_view, "#host-lobby-mode")
+
+    host_view |> element("#play-knight-again-button") |> render_click()
+
+    replayed_party = Parties.get_party_by_code(party.code)
+    assert replayed_party.game_started
+    assert replayed_party.match_status == "active"
+    assert replayed_party.match_number == party.match_number + 1
+    assert replayed_party.match_wins == %{}
+    assert has_element?(host_view, "#knight-phaser-arena")
+    refute has_element?(host_view, "#knight-round-summary")
+  end
+
+  test "host can play another knight round directly from the initial results screen", %{
+    conn: conn
+  } do
+    host = user_fixture()
+    red_player = user_fixture()
+    blue_player = user_fixture()
+    {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Knight night"})
+    {:ok, _red_member} = Parties.join_party(Scope.for_user(red_player), party.code, "Red")
+    {:ok, blue_member} = Parties.join_party(Scope.for_user(blue_player), party.code, "Blue")
+    party = prepare_and_start(party, host, "recently_knighted")
+
+    battle_state =
+      party.battle_state
+      |> put_in(["players", to_string(blue_member.id), "health"], 0)
+      |> Map.put("winner_team", "red")
+      |> Map.put("status", "winner")
+
+    party = Repo.update!(Ecto.Changeset.change(party, battle_state: battle_state))
+
+    {:ok, host_view, _html} =
+      conn
+      |> log_in_user(host)
+      |> live(~p"/party/#{party.code}/game")
+
+    assert has_element?(host_view, "#knight-round-summary #play-knight-again-button")
+    host_view |> element("#play-knight-again-button") |> render_click()
+
+    replayed_party = Parties.get_party_by_code(party.code)
+    assert replayed_party.game_started
+    assert replayed_party.round_number == party.round_number + 1
+    assert replayed_party.match_wins == %{"red" => 1}
+    assert replayed_party.battle_state["winner_team"] == nil
+    assert has_element?(host_view, "#knight-phaser-arena")
+    refute has_element?(host_view, "#knight-round-summary")
   end
 
   test "knight stick movement and hold controls preserve their press phases", %{conn: conn} do
@@ -711,6 +796,9 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     assert has_element?(second_player_view, "#game-click-button", "Buzz!")
     refute has_element?(second_player_view, "#jeopardy-answer-form")
     assert has_element?(host_view, "#jeopardy-first-buzzer", "Player One buzzed first")
+    assert_push_event(host_view, "jeopardy-buzzed", %{})
+    refute_push_event(host_view, "jeopardy-buzzed", %{}, 10)
+    refute_push_event(remote_host_view, "jeopardy-buzzed", %{}, 10)
     assert has_element?(host_view, "#jeopardy-late-buzzers", "Player Two buzzed late")
     assert has_element?(host_view, "#correct-jeopardy-attempt-button", "Correct")
     assert has_element?(host_view, "#incorrect-jeopardy-attempt-button", "Incorrect")
@@ -727,6 +815,7 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     second_player_view |> element("#game-click-button") |> render_click()
     _ = :sys.get_state(host_view.pid)
     assert has_element?(host_view, "#jeopardy-first-buzzer")
+    assert_push_event(host_view, "jeopardy-buzzed", %{})
 
     remote_host_view |> element("#remote-reveal-jeopardy-answer-button") |> render_click()
 

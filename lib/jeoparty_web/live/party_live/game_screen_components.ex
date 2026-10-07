@@ -84,6 +84,14 @@ defmodule JeopartyWeb.PartyLive.GameScreenComponents do
       class="hidden"
     >
     </div>
+    <div
+      :if={@host? && not @host_mobile_mode}
+      id="jeopardy-buzz-sound"
+      phx-hook="JeopardyBuzzSound"
+      phx-update="ignore"
+      class="hidden"
+    >
+    </div>
     """
   end
 
@@ -232,7 +240,7 @@ defmodule JeopartyWeb.PartyLive.GameScreenComponents do
 
   defp host_display(%{context: %{screen: :host_knight}} = assigns) do
     ~H"""
-    <KnightComponents.arena battle_state={@context.party.battle_state} />
+    <KnightComponents.arena party={@context.party} battle_state={@context.party.battle_state} />
     """
   end
 
@@ -357,6 +365,17 @@ defmodule JeopartyWeb.PartyLive.GameScreenComponents do
          party: %{game_started: false, game_armed: false}
        }),
        do: :player_lobby
+
+  defp screen(%{
+         host?: true,
+         host_mobile_mode: false,
+         party: %{
+           game_mode: "recently_knighted",
+           battle_state: %{"winner_team" => winner_team}
+         }
+       })
+       when is_binary(winner_team),
+       do: :host_knight
 
   defp screen(%{host?: true, party: %{game_started: false, game_armed: false}}), do: :host_lobby
   defp screen(%{host?: true, host_mobile_mode: true}), do: :host_remote

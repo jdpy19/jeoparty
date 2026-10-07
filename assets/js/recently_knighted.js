@@ -31,13 +31,17 @@ const LEGACY_AVATARS = {
   tiger: "07_tiger_formal.png", bear: "04_bear_formal.png", rabbit: "12_rabbit_feminine.png"
 }
 
+const KNIGHT_ASSET_VERSION = "dragon-teamwork-20261006"
+const knightAssetPath = filename =>
+  `/images/recently_knighted/${filename}?v=${KNIGHT_ASSET_VERSION}`
+
 const KNIGHT_ASSETS = {
-  armor: "/images/recently_knighted/knight-direction-right.png",
-  sword: "/images/recently_knighted/sword-right.png",
-  swordLeft: "/images/recently_knighted/sword-left.png",
-  bow: "/images/recently_knighted/bow-right.png",
-  arrow: "/images/recently_knighted/arrow-right.png",
-  shield: "/images/recently_knighted/shield-right.png"
+  armor: knightAssetPath("knight-direction-right.png"),
+  sword: knightAssetPath("sword-right.png"),
+  bow: knightAssetPath("bow-right.png"),
+  arrow: knightAssetPath("arrow-right.png"),
+  shield: knightAssetPath("shield-right.png"),
+  dragon: knightAssetPath("dragon-boss.png")
 }
 
 const SWORD_RANGE = 12
@@ -47,9 +51,13 @@ const BOW_RELEASE_DELAY_SECONDS = 0.06
 const BOW_MIN_FLIGHT_SECONDS = 0.44
 const BOW_MAX_FLIGHT_SECONDS = 0.62
 const BOW_IMPACT_HOLD_SECONDS = 0.28
+const BOW_EMBED_HOLD_SECONDS = 2.6
+const BOW_GRASS_HOLD_SECONDS = 2.6
+const BOW_GRASS_DROP_PIXELS = 20
 const BOW_FULL_DRAW_MS = 1500
 const HEAL_COOLDOWN_MS = 15000
 const BOW_DRAW_DEADZONE_MS = 80
+const DRAGON_MAX_HEALTH = 1200
 
 const clamp = (value, min, max) => Math.max(min, Math.min(max, value))
 const healingCharge = lastHealAt => {
@@ -61,6 +69,13 @@ const healingCharge = lastHealAt => {
   return clamp((Date.now() - lastHealTime) / HEAL_COOLDOWN_MS, 0, 1)
 }
 const lerp = (from, to, amount) => from + (to - from) * amount
+const lerpAngle = (from, to, amount) =>
+  from + Math.atan2(Math.sin(to - from), Math.cos(to - from)) * amount
+const uprightPerpendicularAngle = facingAngle => {
+  const clockwise = facingAngle - Math.PI / 2
+  const counterclockwise = facingAngle + Math.PI / 2
+  return Math.sin(clockwise) <= Math.sin(counterclockwise) ? clockwise : counterclockwise
+}
 const easeOutCubic = value => 1 - Math.pow(1 - value, 3)
 const easeInOutCubic = value => value < 0.5
   ? 4 * value * value * value
@@ -112,7 +127,6 @@ class KnightArena {
     this.projectiles = []
     this.impactRings = []
     this.lastEventId = null
-    this.mapSignature = null
     this.aliveCounts = {red: 0, blue: 0}
     this.reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches
     this.lastFrame = performance.now()
@@ -150,16 +164,33 @@ class KnightArena {
   }
 
   update(state) {
+    const previousDragon = this.state.dragon
     this.state = state || {players: {}}
-    const mapSignature = JSON.stringify(this.state.map || null)
-    if (mapSignature !== this.mapSignature) {
-      this.mapSignature = mapSignature
-      if (this.pixelRatio) this.cacheStaticLayers(this.pixelRatio)
-    }
     const incoming = this.state.players || {}
     const event = this.state.last_event
 
     const updateTime = performance.now()
+    const dragon = this.state.dragon
+    if (dragon?.status === "active" && previousDragon?.status !== "active") {
+      this.dragonSummonedAt = updateTime
+    }
+    if (dragon?.phase === "telegraph" && previousDragon?.phase !== "telegraph") {
+      this.dragonTelegraphAt = updateTime
+    }
+    if (dragon?.phase === "active" && previousDragon?.phase === "telegraph") {
+      this.dragonAttackAt = updateTime
+    }
+    if (dragon && previousDragon && Number(dragon.health) < Number(previousDragon.health)) {
+      this.dragonHitAt = updateTime
+      this.dragonHitDamage = Number(previousDragon.health) - Number(dragon.health)
+    }
+    if (dragon?.armor_broken_until &&
+      dragon.armor_broken_until !== previousDragon?.armor_broken_until) {
+      this.dragonArmorBreakAt = updateTime
+    }
+    if (dragon?.status === "defeated" && previousDragon?.status !== "defeated") {
+      this.dragonDefeatedAt = updateTime
+    }
     Object.entries(incoming).forEach(([id, player]) => {
       const current = this.players.get(id)
       if (current) {
@@ -430,6 +461,7 @@ class KnightArena {
     context.drawImage(this.skyLayer, 0, 0, this.width, this.height)
     this.drawClouds(context, animationTime)
     context.drawImage(this.islandLayer, 0, 0, this.width, this.height)
+    this.drawMap(context)
     this.drawHud(context)
 
     const dragon = this.state.dragon
@@ -463,29 +495,50 @@ class KnightArena {
       const progress = clamp((projectile.elapsed - projectile.delay) / projectile.duration, 0, 1)
       const start = this.arenaPoint(projectile.event.attacker_x, projectile.event.attacker_y)
       const end = this.arenaPoint(projectile.event.target_x, projectile.event.target_y)
-      const x = lerp(start.x, end.x, progress)
-      const y = lerp(start.y, end.y, progress)
-      const angle = Math.atan2(end.y - start.y, end.x - start.x)
+      const settlesInGrass = projectile.event.settles_in_grass === true
+      const travelProgress = settlesInGrass ? easeOutCubic(progress) : progress
+      const fallProgress = settlesInGrass
+        ? easeInOutCubic(clamp((progress - 0.68) / 0.32, 0, 1))
+        : 0
+      const x = lerp(start.x, end.x, travelProgress)
+      const y = lerp(start.y, end.y, travelProgress) + BOW_GRASS_DROP_PIXELS * fallProgress
+      const flightAngle = Math.atan2(end.y - start.y, end.x - start.x)
+      const angle = lerpAngle(flightAngle, Math.PI / 2, fallProgress * 0.72)
       const strength = clamp(Number(projectile.event.draw_strength) || 0, 0, 1)
 
       context.save()
       context.translate(x, y - 12)
       context.rotate(angle)
+      const holdSeconds = projectile.event.embedded
+        ? BOW_EMBED_HOLD_SECONDS
+        : settlesInGrass
+          ? BOW_GRASS_HOLD_SECONDS
+          : BOW_IMPACT_HOLD_SECONDS
+      const impactAge = projectile.elapsed - projectile.delay - projectile.duration
+      const fadeDuration = projectile.event.embedded || settlesInGrass
+        ? 0.35
+        : BOW_IMPACT_HOLD_SECONDS
+      const fadeStart = Math.max(holdSeconds - fadeDuration, 0)
       const impactFade = projectile.impacted
-        ? 1 - clamp((projectile.elapsed - projectile.delay - projectile.duration) / BOW_IMPACT_HOLD_SECONDS, 0, 1)
+        ? 1 - clamp((impactAge - fadeStart) / fadeDuration, 0, 1)
         : 1
       context.globalAlpha = impactFade
-      context.shadowColor = strength >= 1 ? "rgba(255,221,82,0.98)" : "rgba(255,229,99,0.82)"
-      context.shadowBlur = 8 + strength * 10
-      context.strokeStyle = `rgba(255,232,121,${0.34 + strength * 0.38})`
-      context.lineWidth = 5 + strength * 6
-      context.beginPath(); context.moveTo(-62 - strength * 24, 0); context.lineTo(-25, 0); context.stroke()
+      if (!projectile.impacted) {
+        context.shadowColor = strength >= 1 ? "rgba(255,221,82,0.98)" : "rgba(255,229,99,0.82)"
+        context.shadowBlur = 8 + strength * 10
+        context.strokeStyle = `rgba(255,232,121,${0.34 + strength * 0.38})`
+        context.lineWidth = 5 + strength * 6
+        context.beginPath(); context.moveTo(-62 - strength * 24, 0); context.lineTo(-25, 0); context.stroke()
+      }
       context.shadowBlur = 0
       const arrow = this.gameImage("arrow")
       if (arrow) {
         const arrowWidth = 58 + strength * 12
         const arrowHeight = arrowWidth * arrow.naturalHeight / arrow.naturalWidth
-        context.drawImage(arrow, -arrowWidth / 2, -arrowHeight / 2, arrowWidth, arrowHeight)
+        const arrowX = projectile.impacted && projectile.event.embedded
+          ? -arrowWidth + 7
+          : -arrowWidth / 2
+        context.drawImage(arrow, arrowX, -arrowHeight / 2, arrowWidth, arrowHeight)
       } else {
         context.strokeStyle = "#34243d"; context.lineWidth = 7
         context.beginPath(); context.moveTo(-24, 0); context.lineTo(21, 0); context.stroke()
@@ -500,7 +553,7 @@ class KnightArena {
         this.spawnImpact(projectile.event)
         projectile.impacted = true
       }
-      return projectile.elapsed < projectile.delay + projectile.duration + BOW_IMPACT_HOLD_SECONDS
+      return projectile.elapsed < projectile.delay + projectile.duration + holdSeconds
     })
   }
 
@@ -565,11 +618,14 @@ class KnightArena {
     context.stroke()
     context.restore()
 
+    this.drawBush(context, x + 22, y + 30, "#4da766")
+    this.drawBush(context, x + width - 24, y + height - 64, "#3e9d63")
+  }
+
+  drawMap(context) {
     if (this.state.map?.id === "river_bridge") {
       this.drawRiverBridge(context)
     } else {
-      this.drawBush(context, x + 22, y + 30, "#4da766")
-      this.drawBush(context, x + width - 24, y + height - 64, "#3e9d63")
       this.drawOpenFieldWalls(context)
     }
   }
@@ -626,7 +682,7 @@ class KnightArena {
 
   drawRiverBridge(context) {
     const river = this.arenaRect({x: 44, y: 8, width: 12, height: 84})
-    const bridge = this.arenaRect(this.state.map?.bridge || {x: 44, y: 41, width: 12, height: 18})
+    const bridge = this.arenaRect(this.state.map?.bridge || {x: 44, y: 42, width: 12, height: 16})
 
     const water = context.createLinearGradient(river.x, 0, river.x + river.width, 0)
     water.addColorStop(0, "#3194c7")
@@ -1247,10 +1303,10 @@ class KnightArena {
     const facingAngle = Math.atan2(facingY, facingX)
     const swordReach = this.swordReachPixels(facingX, facingY)
     context.save()
-    const mirrored = this.orientToFacing(context, facingX, facingY)
-    context.translate(17 * scale, -2 * scale)
     context.strokeStyle = palette.ink; context.lineWidth = 4 * scale; context.lineCap = "round"
     if (data.weapon === "bow") {
+      this.orientToFacing(context, facingX, facingY)
+      context.translate(17 * scale, -2 * scale)
       const releasedTension = bowReleaseProgress < 1 ? 1 - easeOutCubic(bowReleaseProgress) : 0
       const drawProgress = Math.max(easeInOutCubic(bowDrawStrength), releasedTension)
       const stringPull = drawProgress * 15 * scale
@@ -1308,38 +1364,39 @@ class KnightArena {
         }
       }
     } else {
-      let swordAngle = 0
+      const idleAngle = uprightPerpendicularAngle(facingAngle)
+      const swingStart = facingAngle + SWORD_SWING_START
+      const swingEnd = facingAngle + SWORD_SWING_END
+      let swordAngle = idleAngle
       if (attacking && attackProgress < 0.24) {
-        swordAngle = lerp(0, SWORD_SWING_START, easeInOutCubic(attackProgress / 0.24))
+        swordAngle = lerpAngle(
+          idleAngle,
+          swingStart,
+          easeInOutCubic(attackProgress / 0.24)
+        )
       } else if (attacking && attackProgress < 0.62) {
-        swordAngle = lerp(SWORD_SWING_START, SWORD_SWING_END, easeOutCubic((attackProgress - 0.24) / 0.38))
+        swordAngle = lerpAngle(
+          swingStart,
+          swingEnd,
+          easeOutCubic((attackProgress - 0.24) / 0.38)
+        )
       } else if (attacking) {
-        swordAngle = lerp(SWORD_SWING_END, 0, easeInOutCubic((attackProgress - 0.62) / 0.38))
+        swordAngle = lerpAngle(
+          swingEnd,
+          idleAngle,
+          easeInOutCubic((attackProgress - 0.62) / 0.38)
+        )
       }
-      context.rotate(mirrored ? -swordAngle : swordAngle)
+      context.translate(facingX * 18 * scale, facingY * 18 * scale - 1 * scale)
+      context.rotate(swordAngle)
       const hiltOffset = 17 * scale
       const bladeLength = Math.max(28 * scale, swordReach - hiltOffset)
       const bladeWidth = 6 * scale
-      const sword = this.gameImage(mirrored ? "swordLeft" : "sword")
+      const sword = this.gameImage("sword")
       if (sword) {
         const swordWidth = bladeLength + 17 * scale
         const swordHeight = swordWidth * sword.naturalHeight / sword.naturalWidth
-        if (mirrored) {
-          // Cancel the character mirror and use the purpose-built left-facing art.
-          // This keeps the blade's highlighted edge upright instead of flipping vertically.
-          context.save()
-          context.scale(-1, 1)
-          context.drawImage(
-            sword,
-            -swordWidth + 13 * scale,
-            -swordHeight / 2,
-            swordWidth,
-            swordHeight
-          )
-          context.restore()
-        } else {
-          context.drawImage(sword, -13 * scale, -swordHeight / 2, swordWidth, swordHeight)
-        }
+        context.drawImage(sword, -13 * scale, -swordHeight / 2, swordWidth, swordHeight)
       } else {
         context.fillStyle = "#dcedf5"
         context.strokeStyle = "#51677c"
@@ -1445,51 +1502,130 @@ class KnightArena {
 
   drawDragon(context, dragon, now) {
     const point = this.arenaPoint(dragon.x, dragon.y)
-    const scale = clamp(this.width / 850, 0.7, 1.2)
-    const bob = Math.sin(now / 220) * 5
+    const scale = clamp(this.width / 860, 0.72, 1.22)
+    const summonedAge = now - (this.dragonSummonedAt || now - 1200)
+    const entrance = this.reduceMotion ? 1 : easeOutBack(clamp(summonedAge / 850, 0, 1))
+    const hitAge = now - (this.dragonHitAt || -2000)
+    const attackAge = now - (this.dragonAttackAt || -2000)
+    const defeatedAge = now - (this.dragonDefeatedAt || now)
+    const armorBreakAge = now - (this.dragonArmorBreakAt || -2000)
+    const armorBroken = Date.parse(dragon.armor_broken_until || "") > Date.now()
+    const breathing = 1 + Math.sin(now / 270) * 0.018
+    const bob = Math.sin(now / 230) * 5
+    const hitShake = hitAge < 260 ? Math.sin(hitAge / 18) * (1 - hitAge / 260) * 9 : 0
+    const attackLunge = attackAge < 360 ? Math.sin(clamp(attackAge / 360, 0, 1) * Math.PI) * 15 : 0
+    const defeatProgress = dragon.status === "defeated"
+      ? easeInOutCubic(clamp(defeatedAge / 1100, 0, 1))
+      : 0
+
+    this.drawDragonAura(context, point, scale, now, dragon, armorBroken, armorBreakAge)
+
     context.save()
-    context.translate(point.x, point.y + bob)
-    context.globalAlpha = dragon.status === "defeated" ? 0.4 : 1
+    context.translate(point.x + hitShake, point.y + bob + attackLunge + defeatProgress * 58)
+    context.rotate(defeatProgress * 0.18 + (hitAge < 260 ? hitShake * 0.003 : 0))
+    context.scale(entrance * breathing * (1 + defeatProgress * 0.08), entrance / breathing * (1 - defeatProgress * 0.22))
+    context.globalAlpha = dragon.status === "defeated" ? 1 - defeatProgress * 0.7 : 1
     context.fillStyle = "rgba(46,31,72,0.25)"
-    context.beginPath(); context.ellipse(0, 32 * scale, 59 * scale, 17 * scale, 0, 0, Math.PI * 2); context.fill()
+    context.beginPath(); context.ellipse(0, 43 * scale, 76 * scale, 18 * scale, 0, 0, Math.PI * 2); context.fill()
 
-    context.fillStyle = "#8d51bd"
-    context.beginPath()
-    context.moveTo(-25 * scale, -15 * scale); context.quadraticCurveTo(-72 * scale, -53 * scale, -59 * scale, 10 * scale)
-    context.quadraticCurveTo(-40 * scale, -1 * scale, -25 * scale, 18 * scale); context.fill()
-    context.beginPath()
-    context.moveTo(25 * scale, -15 * scale); context.quadraticCurveTo(72 * scale, -53 * scale, 59 * scale, 10 * scale)
-    context.quadraticCurveTo(40 * scale, -1 * scale, 25 * scale, 18 * scale); context.fill()
+    const dragonImage = this.gameImage("dragon")
+    if (dragonImage) {
+      const width = 194 * scale
+      const height = width * dragonImage.naturalHeight / dragonImage.naturalWidth
+      context.drawImage(dragonImage, -width / 2, -height * 0.67, width, height)
+    } else {
+      context.fillStyle = "#8d51bd"
+      context.beginPath(); context.ellipse(0, -3 * scale, 48 * scale, 53 * scale, 0, 0, Math.PI * 2); context.fill()
+      context.fillStyle = "#fff"; context.beginPath(); context.arc(-15 * scale, -18 * scale, 8 * scale, 0, Math.PI * 2); context.arc(15 * scale, -18 * scale, 8 * scale, 0, Math.PI * 2); context.fill()
+    }
 
-    context.fillStyle = "#6f38a8"
-    context.beginPath(); context.ellipse(0, 4 * scale, 39 * scale, 43 * scale, 0, 0, Math.PI * 2); context.fill()
-    context.fillStyle = "#aa6ddd"
-    context.beginPath(); context.ellipse(0, -6 * scale, 34 * scale, 36 * scale, 0, 0, Math.PI * 2); context.fill()
-    context.fillStyle = "#d8b4f8"
-    context.beginPath(); context.ellipse(0, 10 * scale, 23 * scale, 20 * scale, 0, 0, Math.PI * 2); context.fill()
-    context.fillStyle = "#fff"; context.beginPath(); context.arc(-12 * scale, -12 * scale, 7 * scale, 0, Math.PI * 2); context.arc(12 * scale, -12 * scale, 7 * scale, 0, Math.PI * 2); context.fill()
-    context.fillStyle = "#302052"; context.beginPath(); context.arc(-10 * scale, -11 * scale, 3 * scale, 0, Math.PI * 2); context.arc(10 * scale, -11 * scale, 3 * scale, 0, Math.PI * 2); context.fill()
-    context.fillStyle = "#fff0a6"
-    context.beginPath(); context.moveTo(-24 * scale, -34 * scale); context.lineTo(-17 * scale, -54 * scale); context.lineTo(-8 * scale, -35 * scale); context.fill()
-    context.beginPath(); context.moveTo(24 * scale, -34 * scale); context.lineTo(17 * scale, -54 * scale); context.lineTo(8 * scale, -35 * scale); context.fill()
+    if (armorBreakAge < 520) {
+      const flash = 1 - armorBreakAge / 520
+      context.globalCompositeOperation = "screen"
+      context.globalAlpha = flash * 0.65
+      context.fillStyle = "#ffffff"
+      context.beginPath(); context.ellipse(0, -8 * scale, 80 * scale, 70 * scale, 0, 0, Math.PI * 2); context.fill()
+    }
     context.restore()
 
     const barWidth = clamp(this.width * 0.22, 150, 230)
     const barX = point.x - barWidth / 2
-    const barY = point.y + 61 * scale
+    const barY = point.y + 73 * scale
+    const maxHealth = Number(dragon.max_health) || DRAGON_MAX_HEALTH
     roundedRect(context, barX, barY, barWidth, 22, 11, "rgba(39,29,83,0.9)", "rgba(255,255,255,0.55)", 2)
-    roundedRect(context, barX + 4, barY + 4, (barWidth - 8) * clamp(dragon.health, 0, 300) / 300, 14, 7, "#ff6b67")
+    const healthGradient = context.createLinearGradient(barX, 0, barX + barWidth, 0)
+    healthGradient.addColorStop(0, "#ff4d8d"); healthGradient.addColorStop(1, "#ffb347")
+    roundedRect(context, barX + 4, barY + 4, (barWidth - 8) * clamp(dragon.health, 0, maxHealth) / maxHealth, 14, 7, healthGradient)
     context.fillStyle = "#fff"; context.font = "900 10px ui-rounded, system-ui, sans-serif"
     context.textAlign = "center"; context.textBaseline = "middle"
     context.fillText(`DRAGON · ${dragon.health} HP`, point.x, barY + 11)
 
+    const badgeWidth = armorBroken ? 112 : 136
+    roundedRect(
+      context,
+      point.x - badgeWidth / 2,
+      barY + 27,
+      badgeWidth,
+      22,
+      11,
+      armorBroken ? "rgba(126,47,181,0.94)" : "rgba(40,29,80,0.94)",
+      armorBroken ? "#f5b8ff" : "#ffd765",
+      2
+    )
+    context.fillStyle = armorBroken ? "#fff" : "#ffe9a3"
+    context.font = "900 9px ui-rounded, system-ui, sans-serif"
+    context.fillText(armorBroken ? "ARMOR BROKEN!" : "RED + BLUE TOGETHER", point.x, barY + 38)
+
     if (dragon.phase === "telegraph") this.drawTelegraph(context, dragon, now)
+  }
+
+  drawDragonAura(context, point, scale, now, dragon, armorBroken, armorBreakAge) {
+    const pulse = (Math.sin(now / 135) + 1) / 2
+    const radiusX = (105 + pulse * 5) * scale
+    const radiusY = (76 + pulse * 3) * scale
+    context.save()
+    context.translate(point.x, point.y - 4 * scale)
+
+    if (armorBroken) {
+      const burst = armorBreakAge < 600 ? 1 - armorBreakAge / 600 : 0
+      context.globalAlpha = 0.22 + burst * 0.55
+      context.strokeStyle = "#f6b5ff"
+      context.lineWidth = 3 + burst * 8
+      context.setLineDash([7, 12])
+      context.lineDashOffset = -now / 18
+      context.beginPath(); context.ellipse(0, 0, radiusX * (1 + burst * 0.35), radiusY * (1 + burst * 0.35), 0, 0, Math.PI * 2); context.stroke()
+    } else {
+      const redRecent = Date.now() - Date.parse(dragon.team_hits?.red || "") < 4000
+      const blueRecent = Date.now() - Date.parse(dragon.team_hits?.blue || "") < 4000
+      context.globalAlpha = 0.68 + pulse * 0.18
+      context.lineWidth = 7
+      context.lineCap = "round"
+      context.strokeStyle = redRecent ? "#ff7891" : "rgba(255,120,145,0.32)"
+      context.beginPath(); context.ellipse(0, 0, radiusX, radiusY, 0, Math.PI / 2, Math.PI * 1.5); context.stroke()
+      context.strokeStyle = blueRecent ? "#75c8ff" : "rgba(117,200,255,0.32)"
+      context.beginPath(); context.ellipse(0, 0, radiusX, radiusY, 0, -Math.PI / 2, Math.PI / 2); context.stroke()
+      context.globalAlpha = 0.12 + pulse * 0.07
+      context.fillStyle = "#d6b4ff"
+      context.beginPath(); context.ellipse(0, 0, radiusX, radiusY, 0, 0, Math.PI * 2); context.fill()
+    }
+    context.restore()
   }
 
   drawTelegraph(context, dragon, now) {
     const target = this.arenaPoint(dragon.target_x, dragon.target_y)
+    const source = this.arenaPoint(dragon.x, dragon.y)
     const pulse = (Math.sin(now / 95) + 1) / 2
     context.save()
+    const beam = context.createLinearGradient(source.x, source.y, target.x, target.y)
+    beam.addColorStop(0, `rgba(255,230,113,${0.3 + pulse * 0.35})`)
+    beam.addColorStop(0.5, `rgba(255,104,91,${0.2 + pulse * 0.35})`)
+    beam.addColorStop(1, "rgba(255,70,116,0.08)")
+    context.strokeStyle = beam
+    context.lineWidth = 10 + pulse * 7
+    context.lineCap = "round"
+    context.setLineDash([3, 14])
+    context.lineDashOffset = -now / 12
+    context.beginPath(); context.moveTo(source.x, source.y + 12); context.lineTo(target.x, target.y); context.stroke()
     context.strokeStyle = `rgba(255,87,76,${0.55 + pulse * 0.4})`
     context.lineWidth = 5
     context.setLineDash([12, 9])

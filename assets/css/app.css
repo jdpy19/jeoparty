@@ -9,6 +9,22 @@
 /* Required for Tailwind to automatically pick up changes in colocated CSS files in dev */
 @source "../../_build/dev/phoenix-colocated/jeoparty/*/";
 
+@keyframes knight-round-summary-enter {
+  from {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.knight-round-summary {
+  animation: knight-round-summary-enter 280ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 :root {
   --jeopardy-blue: #00309e;
   --jeopardy-surface: #0636a7;

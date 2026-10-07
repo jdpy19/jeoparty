@@ -348,6 +348,46 @@ const DailyDoubleSound = {
   },
 }
 
+const JeopardyBuzzSound = {
+  mounted() {
+    this.audioContext = null
+    this.unlock = () => {
+      const AudioContext = window.AudioContext || window.webkitAudioContext
+      if (!AudioContext) return
+      this.audioContext ||= new AudioContext()
+      this.audioContext.resume()
+    }
+    document.addEventListener("pointerdown", this.unlock, {once: true, passive: true})
+    this.handleEvent("jeopardy-buzzed", () => this.play())
+  },
+  play() {
+    const AudioContext = window.AudioContext || window.webkitAudioContext
+    if (!AudioContext) return
+
+    this.audioContext ||= new AudioContext()
+    const context = this.audioContext
+    context.resume()
+
+    const start = context.currentTime
+    const oscillator = context.createOscillator()
+    const gain = context.createGain()
+    oscillator.type = "square"
+    oscillator.frequency.setValueAtTime(240, start)
+    oscillator.frequency.exponentialRampToValueAtTime(170, start + 0.18)
+    gain.gain.setValueAtTime(0.0001, start)
+    gain.gain.exponentialRampToValueAtTime(0.28, start + 0.008)
+    gain.gain.setValueAtTime(0.28, start + 0.11)
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.2)
+    oscillator.connect(gain).connect(context.destination)
+    oscillator.start(start)
+    oscillator.stop(start + 0.2)
+  },
+  destroyed() {
+    document.removeEventListener("pointerdown", this.unlock)
+    this.audioContext?.close()
+  },
+}
+
 const RemoteStartTimer = {
   mounted() {
     this.renderTime = () => {
@@ -368,7 +408,7 @@ const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, GamepadDPad, GamepadButton, PlayerGameButton, RaceStartSound, DailyDoubleSound, RemoteStartTimer, RecentlyKnightedArena},
+  hooks: {...colocatedHooks, GamepadDPad, GamepadButton, PlayerGameButton, RaceStartSound, DailyDoubleSound, JeopardyBuzzSound, RemoteStartTimer, RecentlyKnightedArena},
 })
 
 // Show progress bar on live navigation and form submits
