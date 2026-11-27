@@ -284,7 +284,12 @@ const PlayerGameButton = {
 const RaceStartSound = {
   mounted() {
     this.audioContext = null
-    this.unlock = () => this.audioContext?.resume()
+    this.unlock = () => {
+      const AudioContext = window.AudioContext || window.webkitAudioContext
+      if (!AudioContext) return
+      this.audioContext ||= new AudioContext()
+      this.audioContext.resume()
+    }
     document.addEventListener("pointerdown", this.unlock, {once: true, passive: true})
     this.handleEvent("race-started", () => this.play())
   },
@@ -338,6 +343,9 @@ const DailyDoubleSound = {
     }
     document.addEventListener("pointerdown", this.unlock, {once: true, passive: true})
     this.handleEvent("daily-double-revealed", () => this.play())
+    this.handleEvent("test-tv-sound", () => this.play())
+    this.testSound = () => this.play()
+    window.addEventListener("test-tv-sound", this.testSound)
   },
   play() {
     const AudioContext = window.AudioContext || window.webkitAudioContext
@@ -366,7 +374,14 @@ const DailyDoubleSound = {
   },
   destroyed() {
     document.removeEventListener("pointerdown", this.unlock)
+    window.removeEventListener("test-tv-sound", this.testSound)
     this.audioContext?.close()
+  },
+}
+
+const TestTVSound = {
+  mounted() {
+    this.el.addEventListener("click", () => window.dispatchEvent(new Event("test-tv-sound")))
   },
 }
 
@@ -412,40 +427,32 @@ const JeopardyBuzzSound = {
 
 const JeopardyResultSound = {
   mounted() {
-    this.audioContext = null
+    this.sounds = {
+      correct: new Audio("https://www.myinstants.com/media/sounds/rightanswer.mp3"),
+      incorrect: new Audio("https://www.myinstants.com/media/sounds/jeopardy-incorrect-answer.mp3"),
+    }
     this.unlock = () => {
-      const AudioContext = window.AudioContext || window.webkitAudioContext
-      if (!AudioContext) return
-      this.audioContext ||= new AudioContext()
-      this.audioContext.resume()
+      Object.values(this.sounds).forEach(sound => {
+        sound.muted = true
+        sound.play().then(() => {
+          sound.pause()
+          sound.currentTime = 0
+          sound.muted = false
+        }).catch(() => { sound.muted = false })
+      })
     }
     document.addEventListener("pointerdown", this.unlock, {once: true, passive: true})
     this.handleEvent("jeopardy-result", ({result}) => this.play(result))
   },
   play(result) {
-    const AudioContext = window.AudioContext || window.webkitAudioContext
-    if (!AudioContext || !["correct", "incorrect"].includes(result)) return
-    this.audioContext ||= new AudioContext()
-    const context = this.audioContext
-    context.resume()
-    const notes = result === "correct" ? [659.25, 880] : [220, 164.81]
-    notes.forEach((frequency, index) => {
-      const start = context.currentTime + index * 0.16
-      const oscillator = context.createOscillator()
-      const gain = context.createGain()
-      oscillator.type = result === "correct" ? "sine" : "sawtooth"
-      oscillator.frequency.setValueAtTime(frequency, start)
-      gain.gain.setValueAtTime(0.0001, start)
-      gain.gain.exponentialRampToValueAtTime(0.16, start + 0.015)
-      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.3)
-      oscillator.connect(gain).connect(context.destination)
-      oscillator.start(start)
-      oscillator.stop(start + 0.3)
-    })
+    const sound = this.sounds[result]
+    if (!sound) return
+    sound.currentTime = 0
+    sound.play().catch(error => console.warn("Unable to play Jeopardy result sound", error))
   },
   destroyed() {
     document.removeEventListener("pointerdown", this.unlock)
-    this.audioContext?.close()
+    Object.values(this.sounds).forEach(sound => sound.pause())
   },
 }
 
@@ -469,7 +476,7 @@ const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, GamepadDPad, GamepadButton, PlayerGameButton, RaceStartSound, DailyDoubleSound, JeopardyBuzzSound, JeopardyResultSound, RemoteStartTimer, RecentlyKnightedArena, SignaturePad, CopyInviteLink},
+  hooks: {...colocatedHooks, GamepadDPad, GamepadButton, PlayerGameButton, RaceStartSound, DailyDoubleSound, JeopardyBuzzSound, JeopardyResultSound, TestTVSound, RemoteStartTimer, RecentlyKnightedArena, SignaturePad, CopyInviteLink},
 })
 
 // Show progress bar on live navigation and form submits

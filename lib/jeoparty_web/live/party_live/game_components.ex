@@ -135,7 +135,14 @@ defmodule JeopartyWeb.PartyLive.GameComponents do
           id="game-holding"
           class="mb-8 rounded-2xl border-2 border-warning/40 bg-warning/15 p-6 text-center shadow-xl shadow-warning/10 sm:p-10"
         >
-          <p class="text-xs font-black uppercase tracking-[0.3em] text-warning">Everyone ready?</p>
+          <p class={[
+            "font-black uppercase tracking-[0.3em] text-warning",
+            if(@display_only, do: "text-4xl sm:text-6xl", else: "text-xs")
+          ]}>
+            {if @display_only && delayed_start?(@party) && @party.started_at,
+              do: "Get ready, get set....",
+              else: "Everyone ready?"}
+          </p>
           <h2 class="mt-3 text-4xl font-black tracking-tight sm:text-6xl">
             {Parties.game_mode_label(@party.game_mode)}
           </h2>

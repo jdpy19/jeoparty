@@ -85,7 +85,7 @@ defmodule Jeoparty.Games do
 
   def ensure_session(%Party{} = party) do
     Repo.transaction(fn ->
-      Repo.query!("SELECT pg_advisory_xact_lock($1)", [party.id])
+      lock_party(party.id)
 
       case Repo.get_by(Session, party_id: party.id) do
         %Session{deck_id: deck_id, round_number: round_number} = session
@@ -207,7 +207,7 @@ defmodule Jeoparty.Games do
     do: question_id in daily_double_question_ids(session)
 
   def daily_double_max_wager(%Session{} = session, member_id) do
-    max(session_score(session.id, member_id), Enum.max(Question.point_values()))
+    max(session_score(session.id, member_id), 0)
   end
 
   def assign_daily_double(%Party{} = party, host_user_id, member_id) do
@@ -323,6 +323,10 @@ defmodule Jeoparty.Games do
   end
 
   def buzz(%Party{} = party, user_id) do
+    with_game_lock(party, &record_buzz(&1, user_id))
+  end
+
+  defp record_buzz(party, user_id) do
     with true <- party.game_mode == "jeopardy" and party.game_started,
          %Member{} = member <- active_member(party.id, user_id),
          {:ok, session} <- ensure_session(party),
@@ -350,7 +354,6 @@ defmodule Jeoparty.Games do
           "attempt_number" => attempt_number + 1
         })
         |> Repo.insert()
-        |> broadcast_game_change(party)
       end
     else
       false -> {:error, :not_available}
@@ -382,12 +385,14 @@ defmodule Jeoparty.Games do
   def final_responses(%Session{id: session_id}) do
     from(r in FinalResponse,
       join: m in assoc(r, :member),
+      join: u in assoc(m, :user),
       where: r.session_id == ^session_id,
       order_by: [asc: r.inserted_at, asc: r.id],
       select: %{
         id: r.id,
         member_id: m.id,
         username: m.username,
+        signature: u.signature,
         wager: r.wager,
         answer: r.answer,
         result: r.result
@@ -432,13 +437,22 @@ defmodule Jeoparty.Games do
   end
 
   def final_responses_ready?(members, responses) do
-    members != [] and
-      Enum.all?(members, fn member ->
-        Enum.any?(
-          responses,
-          &(&1.member_id == member.id and &1.result in ["correct", "incorrect"])
-        )
-      end) and Enum.all?(responses, &(&1.result != "pending"))
+    judged_members =
+      Enum.reduce_while(responses, MapSet.new(), fn response, judged ->
+        case response.result do
+          "pending" ->
+            {:halt, :pending}
+
+          result when result in ["correct", "incorrect"] ->
+            {:cont, MapSet.put(judged, response.member_id)}
+
+          _ ->
+            {:cont, judged}
+        end
+      end)
+
+    members != [] and judged_members != :pending and
+      Enum.all?(members, &MapSet.member?(judged_members, &1.id))
   end
 
   def submit_final_response(%Party{} = party, user_id, attrs) do
@@ -537,15 +551,21 @@ defmodule Jeoparty.Games do
 
   def resolve_attempt(%Party{} = party, host_user_id, attempt_id, result)
       when result in ~w(correct incorrect) do
+    with_game_lock(party, &resolve_pending_attempt(&1, host_user_id, attempt_id, result))
+  end
+
+  defp resolve_pending_attempt(party, host_user_id, attempt_id, result) do
     with true <- party.host_id == host_user_id,
+         true <- party.game_mode == "jeopardy" and party.game_started,
          {:ok, session} <- ensure_session(party),
          %QuestionAttempt{} = attempt <- Repo.get(QuestionAttempt, attempt_id),
          true <- attempt.session_id == session.id and attempt.result == "pending",
          true <- first_pending_attempt?(attempt),
          %Question{} = question <- Repo.get(Question, attempt.question_id),
-         true <- question.id == session.current_question_id do
+         true <- question.id == session.current_question_id,
+         true <- session.phase in ["clue", "answer_revealed"],
+         true <- not question_completed?(session.id, question.id) do
       resolve_attempt_transaction(attempt, session, question, result)
-      |> broadcast_game_change(party)
     else
       false -> {:error, :not_authorized}
       nil -> {:error, :not_available}
@@ -569,7 +589,7 @@ defmodule Jeoparty.Games do
       |> QuestionAttempt.changeset(%{"result" => result, "resolved_at" => now})
       |> Repo.update!()
 
-      dismiss_pending_attempts(attempt, result, now)
+      dismiss_pending_attempts(attempt, now)
 
       %ScoreEvent{
         session_id: session.id,
@@ -673,19 +693,30 @@ defmodule Jeoparty.Games do
     end
   end
 
-  defp dismiss_pending_attempts(_attempt, "correct", _now), do: :ok
-
-  defp dismiss_pending_attempts(attempt, "incorrect", now) do
+  defp dismiss_pending_attempts(attempt, now) do
     Repo.update_all(
       from(a in QuestionAttempt,
         where:
           a.session_id == ^attempt.session_id and a.question_id == ^attempt.question_id and
-            a.buzz_round == ^attempt.buzz_round and a.id != ^attempt.id and
-            a.result == "pending"
+            a.id != ^attempt.id and a.result == "pending"
       ),
       set: [result: "dismissed", resolved_at: now, updated_at: DateTime.truncate(now, :second)]
     )
   end
+
+  defp with_game_lock(party, action) do
+    Repo.transaction(fn ->
+      lock_party(party.id)
+
+      case action.(Repo.get!(Party, party.id)) do
+        {:ok, result} -> result
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+    |> broadcast_game_change(party)
+  end
+
+  defp lock_party(party_id), do: Repo.query!("SELECT pg_advisory_xact_lock($1)", [party_id])
 
   defp first_pending_attempt?(attempt) do
     first_pending_attempt_id =

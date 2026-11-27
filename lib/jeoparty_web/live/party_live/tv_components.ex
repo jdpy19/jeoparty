@@ -29,15 +29,26 @@ defmodule JeopartyWeb.PartyLive.TVComponents do
           <p class="text-sm font-black uppercase tracking-[0.3em] text-primary">Party lobby</p>
           <h1 class="mt-3 text-5xl font-black tracking-tight md:text-7xl">{@party.name}</h1>
         </div>
-        <span class="flex items-center gap-3 text-lg font-semibold text-success"><span class="size-3 animate-pulse rounded-full bg-success"></span>
-        Waiting for the host</span>
+        <div class="flex flex-wrap items-center gap-5">
+          <button
+            id="test-tv-sound"
+            type="button"
+            phx-hook="TestTVSound"
+            phx-update="ignore"
+            class="btn btn-outline"
+          >
+            Test sound
+          </button>
+          <span class="flex items-center gap-3 text-lg font-semibold text-success"><span class="size-3 animate-pulse rounded-full bg-success"></span>
+          Waiting for the host</span>
+        </div>
       </header>
       <div class="grid flex-1 items-start gap-6 lg:grid-cols-[minmax(0,0.8fr)_minmax(0,1.2fr)]">
         <.invite party={@party} qr_svg={@qr_svg} />
         <PartyComponents.leaderboard_card
           members={@streams.members}
           member_count={@member_count}
-          class="[&_h2]:text-3xl [&_img]:size-14"
+          class="[&_h2]:text-3xl [&_img]:size-14 [&_#lobby-members_p]:text-2xl"
         />
       </div>
     </section>
@@ -103,7 +114,11 @@ defmodule JeopartyWeb.PartyLive.TVComponents do
     <section
       id="tv-game"
       data-game={@context.party.game_mode}
-      class="mx-auto flex min-h-dvh max-w-[100rem] flex-col gap-6 p-6 md:p-10"
+      class={[
+        "mx-auto flex min-h-dvh max-w-[100rem] flex-col gap-6 p-6 md:p-10",
+        @context.party.game_mode in ["click_race", "fastest_finger"] &&
+          "max-w-none [&_#click-race-results]:flex-1 [&_#fastest-finger-results]:flex-1 [&_#click-race-results_h2]:text-4xl [&_#fastest-finger-results_h2]:text-4xl [&_#click-race-result-list_p]:text-3xl [&_#click-race-result-list_span]:text-3xl [&_#fastest-finger-result-list_p]:text-3xl [&_#fastest-finger-result-list_span]:text-3xl [&_#click-race-result-list>div]:py-6 [&_#fastest-finger-result-list>div]:py-6 [&_#click-race-result-list_span.grid]:size-14 [&_#fastest-finger-result-list_span.grid]:size-14 [&_#fastest-finger-result-list_img]:size-14 [&_#game-winner_h2]:text-7xl [&_#game-winner_p]:text-2xl lg:[&_#click-race-result-list_p]:text-4xl lg:[&_#click-race-result-list_span]:text-4xl lg:[&_#fastest-finger-result-list_p]:text-4xl lg:[&_#fastest-finger-result-list_span]:text-4xl"
+      ]}
     >
       <header class="flex flex-wrap items-end justify-between gap-4">
         <div>
@@ -111,6 +126,13 @@ defmodule JeopartyWeb.PartyLive.TVComponents do
           <h1 class="mt-2 text-5xl font-black tracking-tight md:text-7xl">
             {Parties.game_mode_label(@context.party.game_mode)}
           </h1>
+          <p
+            :if={@context.party.game_mode in ["click_race", "fastest_finger"]}
+            id="tv-game-instructions"
+            class="mt-3 text-2xl font-semibold text-base-content/70 md:text-4xl"
+          >
+            {game_instructions(@context.party.game_mode)}
+          </p>
         </div>
         <p class="text-xl font-semibold text-base-content/60">
           {@context.party.name} · Round {@context.party.round_number}
@@ -126,6 +148,9 @@ defmodule JeopartyWeb.PartyLive.TVComponents do
     </section>
     """
   end
+
+  defp game_instructions("click_race"), do: "Wait for GO, then tap to reach the target first."
+  defp game_instructions("fastest_finger"), do: "Wait for GO, then tap as fast as you can."
 
   attr :context, :map, required: true
 

@@ -986,6 +986,13 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     picker_member =
       if(session.clue_picker_member_id == member.id, do: member, else: second_member)
 
+    Repo.insert!(%ScoreEvent{
+      session_id: session.id,
+      member_id: picker_member.id,
+      amount: 750,
+      reason: "test"
+    })
+
     {:ok, host_view, _html} =
       conn |> log_in_user(host) |> live(~p"/party/#{party.code}/game")
 
@@ -1031,28 +1038,31 @@ defmodule JeopartyWeb.PartyLive.GameTest do
 
     picker_view |> element("#max-daily-double-wager") |> render_click()
 
-    max_wager = Games.daily_double_max_wager(session, picker_member.id)
+    assert Games.daily_double_max_wager(session, picker_member.id) == 750
 
     assert has_element?(
              picker_view,
-             "#daily-double-wager-form input[name='daily_double[wager]'][value='#{max_wager}']"
+             "#daily-double-wager-form input[name='daily_double[wager]'][value='750'][max='750']"
            )
 
     picker_view
-    |> form("#daily-double-wager-form", daily_double: %{wager: "450"})
+    |> form("#daily-double-wager-form", daily_double: %{wager: "750"})
     |> render_submit()
 
     _ = :sys.get_state(host_view.pid)
+    _ = :sys.get_state(tv_view.pid)
     _ = :sys.get_state(other_view.pid)
     _ = :sys.get_state(remote_host_view.pid)
 
     assert has_element?(host_view, "#jeopardy-current-clue")
+    assert has_element?(tv_view, "#jeopardy-daily-double", "Wager: $750")
     assert has_element?(host_view, "#jeopardy-first-buzzer", picker_member.username)
     assert has_element?(other_view, "#daily-double-buzzers-locked")
     refute has_element?(other_view, "#game-click-button")
 
     host_view |> element("#correct-jeopardy-attempt-button") |> render_click()
     _ = :sys.get_state(host_view.pid)
+    assert Enum.find(Games.session_scores(session), &(&1.id == picker_member.id)).score == 1500
 
     assert has_element?(
              host_view,
@@ -1109,14 +1119,47 @@ defmodule JeopartyWeb.PartyLive.GameTest do
            )
 
     player_view
-    |> form("#final-response-form", final_response: %{wager: "1", answer: "My answer"})
-    |> render_submit()
+    |> form("#final-response-form", final_response: %{answer: "Draft answer"})
+    |> render_change()
+
+    send(player_view.pid, :sync_jeopardy_player)
+    _ = :sys.get_state(player_view.pid)
+    assert has_element?(player_view, "#final-response-form textarea", "Draft answer")
+
+    player_view
+    |> form("#final-response-form", final_response: %{wager: "1"})
+    |> render_change()
+
+    assert has_element?(player_view, "#final-response-form textarea", "Draft answer")
+
+    assert has_element?(
+             player_view,
+             "#final-response-form input[name='final_response[wager]'][value='1']"
+           )
+
+    player_view
+    |> form("#final-response-form", final_response: %{answer: "My answer"})
+    |> render_change()
+
+    send(player_view.pid, :sync_jeopardy_player)
+    _ = :sys.get_state(player_view.pid)
+
+    assert has_element?(
+             player_view,
+             "#final-response-form input[name='final_response[wager]'][value='1']"
+           )
+
+    assert has_element?(player_view, "#final-response-form textarea", "My answer")
+    player_view |> form("#final-response-form") |> render_submit()
 
     assert has_element?(player_view, "#final-response-error")
 
     player_view
-    |> form("#final-response-form", final_response: %{wager: "0", answer: "My answer"})
-    |> render_submit()
+    |> form("#final-response-form", final_response: %{wager: "0"})
+    |> render_change()
+
+    assert has_element?(player_view, "#final-response-form textarea", "My answer")
+    player_view |> form("#final-response-form") |> render_submit()
 
     assert has_element?(player_view, "#final-response-submitted")
     assert has_element?(remote, "#remote-final-responses", "My answer")
@@ -1162,10 +1205,17 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     remote |> element("#remote-reveal-final-results") |> render_click()
     assert has_element?(tv, "#final-jeopardy-results", "My answer")
     assert has_element?(tv, "#final-jeopardy-results", "Player One")
+
+    assert has_element?(
+             tv,
+             "#final-response-signature-#{member.id}[src^='data:image/png;base64,']"
+           )
+
     assert has_element?(tv, "#final-jeopardy-results", "correct")
     assert has_element?(player_view, "#final-results-player")
     remote |> element("#remote-show-final-winner") |> render_click()
     assert has_element?(tv, "#final-jeopardy-winner #final-winner-#{member.id}", "Player One")
+    assert has_element?(tv, "#final-winner-signature-#{member.id}[src^='data:image/png;base64,']")
     assert has_element?(tv, "#final-winner-#{member.id}", "-125 points")
     assert has_element?(tv, "#final-standings #final_standings-#{member.id}", "Player One")
     assert has_element?(tv, "#final-standings #final_standings-#{second_member.id}", "Player Two")
@@ -1210,12 +1260,14 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     assert has_element?(remote, "#remote-final-jeopardy-controls")
     _ = :sys.get_state(tv.pid)
     assert has_element?(tv, "#final-jeopardy-tv", "Final clue")
+    assert has_element?(tv, "#final-jeopardy-music[autoplay][loop]:not([controls])")
     refute has_element?(tv, "#final-jeopardy-tv", "Final response")
     refute has_element?(tv, "#tv-game [phx-click]")
     refute has_element?(remote, "#host-end-round-button")
     {:ok, _} = Parties.end_round(party, host.id)
     _ = :sys.get_state(tv.pid)
     assert has_element?(tv, "#tv-lobby")
+    refute has_element?(tv, "#final-jeopardy-music")
   end
 
   defp click_as_player(conn, player, party, click_count \\ 1) do

@@ -77,6 +77,16 @@ defmodule JeopartyWeb.PartyLive.GameScreenComponents do
       />
       <.display_mode_button :if={@host? && @host_mobile_mode} />
       <.game_stage context={assigns} />
+      <button
+        :if={@screen == :host_remote}
+        id="remote-return-to-lobby"
+        type="button"
+        phx-click="return_to_lobby"
+        data-confirm="Return to the lobby and end the current game?"
+        class="btn btn-outline mt-6 w-full"
+      >
+        Return to lobby
+      </button>
     </div>
     """
   end
@@ -353,6 +363,14 @@ defmodule JeopartyWeb.PartyLive.GameScreenComponents do
         Prepare {if @context.party.game_queue == [],
           do: Parties.game_mode_label(@context.party.game_mode),
           else: "next game"}
+      </button>
+      <button
+        id="remote-test-tv-sound"
+        type="button"
+        phx-click="test_tv_sound"
+        class="btn btn-outline w-full"
+      >
+        Test TV sound
       </button>
       <.link navigate={~p"/party/#{@context.party.code}"} class="btn btn-outline w-full">Manage party</.link>
     </div>

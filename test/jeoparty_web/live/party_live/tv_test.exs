@@ -22,6 +22,7 @@ defmodule JeopartyWeb.PartyLive.TVTest do
     assert redirected_to(conn) == path
     {:ok, tv, _} = live(conn, path)
     assert has_element?(tv, "#tv-lobby")
+    assert has_element?(tv, "#test-tv-sound[phx-hook=TestTVSound]")
     refute has_element?(tv, "#app-navbar")
   end
 
@@ -46,6 +47,8 @@ defmodule JeopartyWeb.PartyLive.TVTest do
     assert has_element?(tv, "#leaderboard-card")
     assert has_element?(tv, "#lobby-members-empty")
     assert has_element?(remote, "#remote-prepare-game")
+    remote |> element("#remote-test-tv-sound") |> render_click()
+    assert_push_event(tv, "test-tv-sound", %{})
 
     {:ok, member} = Parties.join_party(Scope.for_user(player), party.code, "Player One")
     _ = :sys.get_state(tv.pid)
@@ -54,12 +57,28 @@ defmodule JeopartyWeb.PartyLive.TVTest do
     remote |> element("#remote-prepare-game") |> render_click()
     _ = :sys.get_state(tv.pid)
     assert has_element?(tv, "#tv-game[data-game=click_race]")
+
+    assert has_element?(
+             tv,
+             "#tv-game-instructions",
+             "Wait for GO, then tap to reach the target first."
+           )
+
     refute has_element?(tv, "#tv-lobby")
+    remote |> element("#remote-return-to-lobby") |> render_click()
+    _ = :sys.get_state(tv.pid)
+    assert has_element?(tv, "#tv-lobby")
+    assert has_element?(remote, "#remote-prepare-game")
+    remote |> element("#remote-prepare-game") |> render_click()
+    _ = :sys.get_state(tv.pid)
+    assert has_element?(tv, "#tv-game[data-game=click_race]")
     refute has_element?(tv, "#host-delayed-go-button")
     render_click(tv, "go_game", %{})
     assert Parties.get_party_by_code(party.code).game_armed
 
     remote |> element("#host-delayed-go-control") |> render_click()
+    _ = :sys.get_state(tv.pid)
+    assert has_element?(tv, "#game-holding", "Get ready, get set....")
     send(remote.pid, :delayed_go)
     _ = :sys.get_state(remote.pid)
     _ = :sys.get_state(tv.pid)
@@ -77,6 +96,20 @@ defmodule JeopartyWeb.PartyLive.TVTest do
     assert has_element?(tv, "#member-clicks-#{member.id}", "1 clicks")
     refute has_element?(tv, "#tv-game")
     assert has_element?(remote, "#remote-prepare-game")
+  end
+
+  test "fastest finger shows instructions on the TV", %{conn: conn} do
+    host = user_fixture()
+    {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Game night"})
+    {:ok, party} = Parties.start_game(party, host.id, "fastest_finger")
+    {:ok, tv, _} = live(log_in_user(conn, host), ~p"/party/#{party.code}/tv")
+    {:ok, remote, _} = live(log_in_user(conn, host), ~p"/party/#{party.code}/game/remote")
+
+    assert has_element?(tv, "#tv-game-instructions", "Wait for GO, then tap as fast as you can.")
+    assert has_element?(tv, "#game-holding", "Everyone ready?")
+    remote |> element("#host-delayed-go-control") |> render_click()
+    _ = :sys.get_state(tv.pid)
+    assert has_element?(tv, "#game-holding", "Get ready, get set....")
   end
 
   test "already running Recently Knighted appears on the TV without controls", %{conn: conn} do

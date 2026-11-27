@@ -169,6 +169,54 @@ defmodule Jeoparty.GamesTest do
            }
   end
 
+  test "a correct first buzz dismisses all late buzzes and awards points only once" do
+    host = user_fixture()
+    first_player = user_fixture()
+    second_player = user_fixture()
+    {:ok, deck} = published_deck(host)
+    {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Jeopardy night"})
+
+    {:ok, first_member} =
+      Parties.join_party(Scope.for_user(first_player), party.code, "Player One")
+
+    {:ok, second_member} =
+      Parties.join_party(Scope.for_user(second_player), party.code, "Player Two")
+
+    {:ok, party} = Games.select_deck(party, host.id, deck.id)
+    {:ok, party} = Parties.start_game(party, host.id, "jeopardy")
+    {:ok, party} = Parties.go_game(party, host.id)
+    {:ok, session} = Games.ensure_session(party)
+
+    question =
+      session.deck.categories
+      |> Enum.flat_map(& &1.questions)
+      |> Enum.find(&(&1.id not in Games.daily_double_question_ids(session)))
+
+    {:ok, _} = Games.select_question(party, host.id, question.id)
+    {:ok, first} = Games.buzz(party, first_player.id)
+    {:ok, late} = Games.buzz(party, second_player.id)
+    assert {:error, _} = Games.resolve_attempt(party, host.id, late.id, "correct")
+    assert {:ok, resolved} = Games.resolve_attempt(party, host.id, first.id, "correct")
+    assert resolved.phase == "answer_revealed"
+    assert resolved.clue_picker_member_id == first_member.id
+    assert %{result: "dismissed"} = Repo.get!(Jeoparty.Games.QuestionAttempt, late.id)
+    assert {:error, _} = Games.resolve_attempt(party, host.id, late.id, "correct")
+    assert {:error, _} = Games.resolve_attempt(party, host.id, first.id, "correct")
+    assert {:error, _} = Games.buzz(party, second_player.id)
+
+    assert Games.session_scores(resolved) |> Map.new(&{&1.id, &1.score}) == %{
+             first_member.id => question.point_value,
+             second_member.id => 0
+           }
+
+    assert Repo.aggregate(
+             from(e in ScoreEvent,
+               where: e.session_id == ^session.id and e.question_id == ^question.id
+             ),
+             :count
+           ) == 1
+  end
+
   test "assigns a Daily Double wager to one player and scores the wager" do
     host = user_fixture()
     player = user_fixture()
@@ -194,14 +242,32 @@ defmodule Jeoparty.GamesTest do
         {other_member, other_player, player}
       end
 
+    assert Games.daily_double_max_wager(session, picker.id) == 0
+
+    Repo.insert!(%ScoreEvent{
+      session_id: session.id,
+      member_id: picker.id,
+      amount: -100,
+      reason: "test"
+    })
+
+    assert Games.daily_double_max_wager(session, picker.id) == 0
+
+    Repo.insert!(%ScoreEvent{
+      session_id: session.id,
+      member_id: picker.id,
+      amount: 600,
+      reason: "test"
+    })
+
     assert {:ok, selected_session} = Games.select_question(party, host.id, daily_double_id)
     assert selected_session.phase == "daily_double"
     assert selected_session.daily_double_member_id == picker.id
-    assert Games.daily_double_max_wager(selected_session, picker.id) == 600
+    assert Games.daily_double_max_wager(selected_session, picker.id) == 500
     assert {:error, :not_available} = Games.buzz(party, non_picker_user.id)
 
     assert {:error, :invalid_wager} =
-             Games.submit_daily_double_wager(party, picker_user.id, 601)
+             Games.submit_daily_double_wager(party, picker_user.id, 501)
 
     assert {:ok, wagered_session} = Games.submit_daily_double_wager(party, picker_user.id, 450)
     assert wagered_session.phase == "clue"
@@ -220,11 +286,12 @@ defmodule Jeoparty.GamesTest do
       |> Games.session_scores()
       |> Map.new(&{&1.id, &1.score})
 
-    assert scores[picker.id] == 450
+    assert scores[picker.id] == 950
     assert scores[if(picker.id == member.id, do: other_member.id, else: member.id)] == 0
 
     assert {:ok, _} = Games.skip_question(party, host.id)
     assert {:ok, _} = Games.select_question(party, host.id, second_daily_double_id)
+    assert Games.daily_double_max_wager(session, picker.id) == 950
     assert {:ok, wagered_session} = Games.submit_daily_double_wager(party, picker_user.id, 200)
     [attempt] = Games.current_attempts(wagered_session)
     assert {:ok, _} = Games.resolve_attempt(party, host.id, attempt.id, "incorrect")
@@ -236,7 +303,7 @@ defmodule Jeoparty.GamesTest do
       |> Games.session_scores()
       |> Map.new(&{&1.id, &1.score})
 
-    assert scores[picker.id] == 250
+    assert scores[picker.id] == 750
     assert scores[if(picker.id == member.id, do: other_member.id, else: member.id)] == 0
   end
 

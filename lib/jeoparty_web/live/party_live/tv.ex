@@ -62,6 +62,9 @@ defmodule JeopartyWeb.PartyLive.TV do
   @impl true
   def handle_info({:changed, _party_id}, socket), do: {:noreply, reload(socket)}
 
+  def handle_info({:test_tv_sound, party_id}, %{assigns: %{party: %{id: party_id}}} = socket),
+    do: {:noreply, push_event(socket, "test-tv-sound", %{})}
+
   def handle_info(
         {:jeopardy_result, party_id, result},
         %{assigns: %{party: %{id: party_id, game_mode: "jeopardy"}, game_visible: true}} = socket

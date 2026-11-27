@@ -279,6 +279,30 @@ defmodule JeopartyWeb.PartyLive.Game do
     end
   end
 
+  def handle_event("test_tv_sound", _params, %{assigns: %{host?: true}} = socket) do
+    party = socket.assigns.party
+
+    Phoenix.PubSub.broadcast(
+      Jeoparty.PubSub,
+      Parties.topic(party) <> ":tv",
+      {:test_tv_sound, party.id}
+    )
+
+    {:noreply, socket}
+  end
+
+  def handle_event("test_tv_sound", _params, socket), do: {:noreply, socket}
+
+  def handle_event("return_to_lobby", _params, socket) do
+    case Parties.cancel_game(socket.assigns.party, socket.assigns.current_scope.user.id) do
+      {:ok, _party} ->
+        {:noreply, reset_go_timer(socket)}
+
+      _ ->
+        {:noreply, put_flash(socket, :error, "The game could not be returned to the lobby.")}
+    end
+  end
+
   def handle_event("prepare_remote_game", _params, socket) do
     party = socket.assigns.party
     user_id = socket.assigns.current_scope.user.id
@@ -446,6 +470,17 @@ defmodule JeopartyWeb.PartyLive.Game do
     end
   end
 
+  def handle_event("change_final_response", %{"final_response" => params}, socket) do
+    attrs =
+      Map.merge(socket.assigns.final_response_form.params, Map.take(params, ["wager", "answer"]))
+
+    {:noreply,
+     assign(socket,
+       final_response_form: to_form(attrs, as: :final_response),
+       final_response_error: nil
+     )}
+  end
+
   def handle_event("submit_final_response", %{"final_response" => params}, socket) do
     case Games.submit_final_response(
            socket.assigns.party,
@@ -506,17 +541,18 @@ defmodule JeopartyWeb.PartyLive.Game do
   def handle_event("skip_to_next_game", _params, socket) do
     case Parties.skip_to_next_game(socket.assigns.party, socket.assigns.current_scope.user.id) do
       {:ok, _party} ->
-        if socket.assigns.go_timer,
-          do: Process.cancel_timer(socket.assigns.go_timer, async: false, info: false)
-
-        {:noreply,
-         socket
-         |> assign(go_timer: nil, go_deadline_at_ms: nil)
-         |> refresh_game()}
+        {:noreply, reset_go_timer(socket)}
 
       _ ->
         {:noreply, put_flash(socket, :error, "The next queued game is not available.")}
     end
+  end
+
+  defp reset_go_timer(socket) do
+    if socket.assigns.go_timer,
+      do: Process.cancel_timer(socket.assigns.go_timer, async: false, info: false)
+
+    socket |> assign(go_timer: nil, go_deadline_at_ms: nil) |> refresh_game()
   end
 
   defp handle_standard_click(socket) do
@@ -669,10 +705,7 @@ defmodule JeopartyWeb.PartyLive.Game do
       |> assign(:current_member, current_member)
       |> assign(:current_race_result, current_race_result)
       |> assign_final_player(current_member, jeopardy_scores, final_responses)
-      |> assign_new(:final_response_form, fn ->
-        to_form(%{"wager" => "0", "answer" => ""}, as: :final_response)
-      end)
-      |> assign_new(:final_response_error, fn -> nil end)
+      |> assign_final_response_draft(jeopardy_session)
       |> assign_new(:editing_identity, fn -> false end)
       |> assign_new(:go_timer, fn -> nil end)
       |> assign_new(:go_deadline_at_ms, fn -> nil end)
@@ -754,6 +787,21 @@ defmodule JeopartyWeb.PartyLive.Game do
       final_max_wager: max((score && score.score) || 0, 0),
       final_response_submitted: submitted
     )
+  end
+
+  defp assign_final_response_draft(socket, session) do
+    session_id = Map.get(session, :id)
+
+    if Map.has_key?(socket.assigns, :final_response_form) and
+         socket.assigns[:final_response_session_id] == session_id do
+      socket
+    else
+      assign(socket,
+        final_response_session_id: session_id,
+        final_response_form: to_form(%{"wager" => "0", "answer" => ""}, as: :final_response),
+        final_response_error: nil
+      )
+    end
   end
 
   defp schedule_dragon_timer(socket, party) do

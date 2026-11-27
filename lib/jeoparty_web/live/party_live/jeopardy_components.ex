@@ -25,7 +25,10 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
     ~H"""
     <div
       id="jeopardy-host-board"
-      class="fixed inset-0 z-30 grid grid-cols-[minmax(13rem,18rem)_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-3 overflow-auto bg-black p-3 shadow-[0_20px_55px_rgba(0,0,0,0.42)] sm:p-5"
+      class={[
+        "fixed inset-0 z-30 grid grid-cols-[minmax(13rem,18rem)_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-3 overflow-auto bg-black p-3 shadow-[0_20px_55px_rgba(0,0,0,0.42)] sm:p-5",
+        @display_only && "lg:grid-cols-[minmax(18rem,25rem)_minmax(0,1fr)]"
+      ]}
     >
       <.host_nav
         :if={not @display_only}
@@ -62,7 +65,7 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
         winners={@final_winners}
         standings={@final_standings}
       />
-      <.scoreboard clue_picker={@clue_picker} scores={@scores} />
+      <.scoreboard clue_picker={@clue_picker} scores={@scores} display_only={@display_only} />
     </div>
     """
   end
@@ -200,6 +203,7 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
         <.form
           for={@form}
           id="final-response-form"
+          phx-change="change_final_response"
           phx-submit="submit_final_response"
           class="mt-5 space-y-4"
         >
@@ -285,9 +289,9 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
       <div
         :if={@daily_double}
         id="jeopardy-daily-double"
-        class="jeopardy-daily-double-banner mx-auto mb-6 w-fit rounded-full border border-jeopardy-highlight/60 bg-jeopardy-highlight/15 px-5 py-2 text-sm font-black uppercase tracking-[0.28em] text-jeopardy-hover"
+        class="jeopardy-daily-double-banner mx-auto mb-6 w-fit rounded-full border border-jeopardy-highlight/60 bg-jeopardy-highlight/15 px-6 py-3 text-xl font-black uppercase tracking-wide text-jeopardy-hover sm:text-3xl"
       >
-        Daily Double · ${@session.daily_double_wager}
+        Daily Double · Wager: ${@session.daily_double_wager}
       </div>
       <p class="jeopardy-clue-text mx-auto mt-10 max-w-3xl text-3xl leading-tight text-white [text-shadow:0_3px_1px_rgba(0,0,0,0.9)] sm:text-5xl">
         {@session.current_question.prompt}
@@ -392,10 +396,19 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
         <h2 class="text-4xl font-black uppercase tracking-widest text-jeopardy-gold">
           Final Jeopardy
         </h2>
-        <p class="mx-auto mt-10 max-w-3xl text-3xl font-bold sm:text-5xl">
+        <p class="mx-auto mt-10 max-w-5xl break-words text-4xl font-bold leading-tight sm:text-6xl lg:text-7xl">
           {@session.deck.final_prompt}
         </p>
         <p class="mt-10 text-lg font-semibold text-white/65">Waiting for players and the host…</p>
+        <audio
+          id="final-jeopardy-music"
+          class="hidden"
+          src="https://www.orangefreesounds.com/wp-content/uploads/2014/10/Jeopardy-theme-song.mp3"
+          autoplay
+          loop
+          preload="auto"
+          aria-label="Final Jeopardy music"
+        ></audio>
       </div>
     </section>
     """
@@ -413,8 +426,9 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
       <h2 class="text-center text-3xl font-black uppercase tracking-widest text-jeopardy-gold">
         Final Jeopardy results
       </h2>
-      <p class="mt-4 text-center text-lg">
-        Correct answer: <strong>{@session.deck.final_response}</strong>
+      <p class="mt-4 text-center text-xl text-white/75">Correct answer</p>
+      <p class="mt-2 break-words text-center text-4xl font-black text-jeopardy-gold sm:text-5xl">
+        {@session.deck.final_response}
       </p>
       <div id="final-results-list" phx-update="stream" class="mx-auto mt-6 grid max-w-3xl gap-3">
         <div
@@ -423,13 +437,22 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
           class="rounded-xl border-2 border-jeopardy-gold/40 bg-jeopardy-navy p-4"
         >
           <div class="flex flex-wrap items-center justify-between gap-2">
-            <p class="text-xl font-black">{response.username}</p>
+            <div class="min-w-0">
+              <p class="text-2xl font-black">{response.username}</p>
+              <img
+                :if={is_binary(response.signature) && response.signature != ""}
+                id={"final-response-signature-#{response.member_id}"}
+                src={response.signature}
+                alt={"#{response.username}'s signature"}
+                class="mt-2 h-20 max-w-full rounded bg-white object-contain"
+              />
+            </div>
             <span class={[
               "font-black uppercase",
               if(response.result == "correct", do: "text-green-300", else: "text-red-300")
             ]}>{response.result}</span>
           </div>
-          <p class="mt-2 break-words text-lg">{response.answer}</p>
+          <p class="mt-3 break-words text-2xl font-bold sm:text-3xl">{response.answer}</p>
           <p class="mt-1 text-sm text-blue-100/70">Wager: ${response.wager}</p>
         </div>
       </div>
@@ -463,6 +486,13 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
               class="mx-auto size-20 rounded-full border-4 border-jeopardy-gold object-cover"
             />
             <p class="mt-4 break-words text-3xl font-black">{winner.username}</p>
+            <img
+              :if={is_binary(winner.signature) && winner.signature != ""}
+              id={"final-winner-signature-#{winner.id}"}
+              src={winner.signature}
+              alt={"#{winner.username}'s signature"}
+              class="mx-auto mt-4 h-20 max-w-full rounded bg-white object-contain"
+            />
             <p class="mt-2 font-mono text-2xl font-black text-jeopardy-gold">{winner.score} points</p>
           </div>
         </div>
@@ -551,6 +581,7 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
 
   attr :clue_picker, :any, default: nil
   attr :scores, :any, required: true
+  attr :display_only, :boolean, default: false
 
   defp scoreboard(assigns) do
     ~H"""
@@ -560,19 +591,30 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
     >
       <div
         id="jeopardy-clue-picker"
-        class="mb-[3px] flex items-center gap-3 bg-jeopardy-blue px-4 py-3 text-white"
+        class={[
+          "mb-[3px] flex items-center gap-3 bg-jeopardy-blue px-4 py-3 text-white",
+          @display_only && "py-5"
+        ]}
       >
         <img
           :if={@clue_picker}
           src={Avatar.path(@clue_picker.user.avatar)}
           alt=""
-          class="size-10 shrink-0 rounded-full border-2 border-jeopardy-gold object-cover"
+          class={[
+            "shrink-0 rounded-full border-2 border-jeopardy-gold object-cover",
+            if(@display_only, do: "size-14", else: "size-10")
+          ]}
         />
         <div class="min-w-0">
-          <p class="text-xs font-black uppercase tracking-widest text-jeopardy-gold">
+          <p class={[
+            "font-black uppercase tracking-widest text-jeopardy-gold",
+            if(@display_only, do: "text-sm", else: "text-xs")
+          ]}>
             Choosing clues
           </p>
-          <p class="truncate font-black">{clue_picker_name(@clue_picker)}</p>
+          <p class={["truncate font-black", @display_only && "text-3xl"]}>
+            {clue_picker_name(@clue_picker)}
+          </p>
         </div>
       </div>
       <div class="flex items-center justify-between bg-jeopardy-navy px-4 py-3 text-jeopardy-gold">
@@ -588,16 +630,16 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
         <div
           :for={{id, score} <- @scores}
           id={id}
-          class="flex items-center justify-between bg-jeopardy-blue px-4 py-3 text-white"
+          class="flex items-center justify-between gap-3 bg-jeopardy-blue px-4 py-3 text-white"
         >
-          <div class="flex min-w-0 items-center gap-3">
+          <div class={["flex min-w-0 items-center gap-3", @display_only && "flex-1"]}>
             <img
               src={Avatar.path(score.avatar)}
               alt=""
               class="size-10 shrink-0 rounded-full border-2 border-jeopardy-yellow bg-jeopardy-blue object-cover"
             />
-            <div class="min-w-0">
-              <p class="truncate">
+            <div class={["min-w-0", @display_only && "flex-1"]}>
+              <p class={["truncate", @display_only && "text-2xl font-bold"]}>
                 <span class="mr-2 font-mono font-black text-jeopardy-highlight">#{score.rank}</span>{score.username}
               </p>
               <img
@@ -605,11 +647,16 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
                 id={"jeopardy-signature-#{score.id}"}
                 src={score.signature}
                 alt={"#{score.username}'s signature"}
-                class="mt-2 h-10 max-w-full rounded bg-white object-contain"
+                class={[
+                  "mt-2 max-w-full rounded bg-white object-contain",
+                  if(@display_only, do: "h-20 w-full", else: "h-10")
+                ]}
               />
             </div>
           </div>
-          <span class="font-mono font-black text-jeopardy-highlight">{score.score}</span>
+          <span class={["font-mono font-black text-jeopardy-highlight", @display_only && "text-2xl"]}>
+            {score.score}
+          </span>
         </div>
       </div>
     </div>

@@ -15,25 +15,26 @@ defmodule Jeoparty.Games.DeckGenerator do
     is_binary(key) and String.trim(key) != ""
   end
 
-  def generate(%Scope{user: %{id: host_id}} = scope, party_code) do
+  def generate(%Scope{user: %{id: host_id}} = scope, party_code, job \\ nil) do
     with %{host_id: ^host_id} = party <- Parties.get_party_by_code(party_code),
          {:ok, topics} <- proposed_topics(party),
          used_topics = Parties.list_consumed_category_names(party),
          {:ok, payload} <- request_deck(topics, used_topics),
          {:ok, grid} <- deck_grid(payload, used_topics),
          {:ok, ids} <- selected_proposals(payload, topics) do
-      save_and_consume(scope, party, grid, ids)
+      save_and_consume(scope, party, grid, ids, job)
     else
       {:error, _reason} = error -> error
       _ -> {:error, :not_host}
     end
   end
 
-  defp save_and_consume(scope, party, grid, ids) do
+  defp save_and_consume(scope, party, grid, ids, job) do
     result =
       Repo.transaction(fn ->
         with {:ok, deck} <- Games.create_published_deck(scope, grid),
-             {:ok, :ok} <- Parties.consume_category_proposals(scope, party, ids, deck) do
+             {:ok, :ok} <- Parties.consume_category_proposals(scope, party, ids, deck),
+             {:ok, _} <- record_deck(job, deck) do
           deck
         else
           {:error, reason} -> Repo.rollback(reason)
@@ -43,6 +44,10 @@ defmodule Jeoparty.Games.DeckGenerator do
     if match?({:ok, _}, result), do: Parties.broadcast(party, :changed)
     result
   end
+
+  defp record_deck(nil, _deck), do: {:ok, nil}
+
+  defp record_deck(job, deck), do: Oban.update_job(job, %{meta: %{"deck_id" => deck.id}})
 
   defp proposed_topics(party) do
     topics =

@@ -27,7 +27,7 @@ config :jeoparty,
 
 config :jeoparty, Oban,
   repo: Jeoparty.Repo,
-  queues: [default: 10]
+  queues: [default: 10, deck_generation: 2]
 
 # Configure the endpoint
 config :jeoparty, JeopartyWeb.Endpoint,
