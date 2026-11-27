@@ -16,6 +16,7 @@ defmodule Jeoparty.Parties do
   alias Jeoparty.Parties.{
     ActivityWorker,
     BroadcastCoalescer,
+    CategoryProposal,
     Click,
     Member,
     Party,
@@ -210,6 +211,36 @@ defmodule Jeoparty.Parties do
         |> Member.changeset(%{username: username})
         |> Ecto.Changeset.put_change(:left_at, nil)
         |> Repo.update()
+    end
+  end
+
+  def list_category_proposals(%Party{id: party_id}) do
+    from(p in CategoryProposal,
+      where: p.party_id == ^party_id,
+      order_by: [desc: p.id],
+      preload: [:member]
+    )
+    |> Repo.all()
+  end
+
+  def propose_category(%Scope{user: user}, %Party{id: party_id}, attrs) do
+    party = Repo.get(Party, party_id)
+    member = party && member_for_user(party, user.id)
+
+    if party && is_nil(party.closed_at) && not party.game_started && not party.game_armed &&
+         member do
+      case %CategoryProposal{party_id: party.id, member_id: member.id}
+           |> CategoryProposal.changeset(attrs)
+           |> Repo.insert() do
+        {:ok, proposal} ->
+          broadcast(party, :changed)
+          {:ok, proposal}
+
+        error ->
+          error
+      end
+    else
+      {:error, :not_available}
     end
   end
 

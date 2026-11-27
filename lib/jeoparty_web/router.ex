@@ -52,6 +52,7 @@ defmodule JeopartyWeb.Router do
       live "/party/:code", PartyLive.Show, :show
       live "/party/:code/settings", PartyLive.Settings, :edit
       live "/party/:code/game", PartyLive.Game, :game
+      live "/party/:code/categories/new", PartyLive.CategoryProposalLive, :new
       live "/party/:code/game/remote", PartyLive.Game, :remote
       live "/decks", DeckLive.Index, :index
       live "/decks/new", DeckLive.Edit, :new

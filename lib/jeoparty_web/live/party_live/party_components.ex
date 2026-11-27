@@ -372,6 +372,44 @@ defmodule JeopartyWeb.PartyLive.PartyComponents do
     """
   end
 
+  attr :proposals, :any, required: true
+  attr :class, :any, default: nil
+
+  def category_proposals_card(assigns) do
+    ~H"""
+    <section
+      id="category-proposals-card"
+      class={[
+        "card min-w-0 overflow-hidden border border-base-300 bg-base-100 shadow-sm",
+        @class
+      ]}
+    >
+      <div class="card-body p-4 sm:p-8">
+        <div class="mb-5">
+          <h2 class="text-xl font-bold">Proposed categories</h2>
+          <p class="text-sm text-base-content/55">Ideas from your players.</p>
+        </div>
+        <div id="category-proposals" phx-update="stream" class="flex flex-col gap-3">
+          <div
+            id="category-proposals-empty"
+            class="hidden only:block rounded-xl border border-dashed border-base-300 p-6 text-center text-base-content/50"
+          >
+            No categories proposed yet.
+          </div>
+          <div
+            :for={{id, proposal} <- @proposals}
+            id={id}
+            class="min-w-0 rounded-xl border border-base-300 bg-base-100 p-3"
+          >
+            <p class="break-words font-semibold">{proposal.category}</p>
+            <p class="mt-1 text-sm text-base-content/55">{proposal.member.username}</p>
+          </div>
+        </div>
+      </div>
+    </section>
+    """
+  end
+
   attr :rounds, :any, required: true
   attr :class, :any, default: nil
 

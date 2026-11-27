@@ -253,10 +253,22 @@ defmodule JeopartyWeb.PartyLive.GameScreenComponents do
 
   defp experience(%{context: %{screen: :player_lobby}} = assigns) do
     ~H"""
-    <GameComponents.lobby_clicker
-      member={@context.current_member}
-      button_class={@context.button_class}
-    />
+    <div
+      id="player-lobby"
+      class="flex h-full min-h-0 flex-col px-4 pb-[max(1rem,env(safe-area-inset-bottom))]"
+    >
+      <GameComponents.lobby_clicker
+        member={@context.current_member}
+        button_class={@context.button_class}
+      />
+      <.link
+        id="propose-category-link"
+        navigate={~p"/party/#{@context.party.code}/categories/new"}
+        class="btn btn-outline w-full shrink-0 touch-manipulation"
+      >
+        <.icon name="hero-light-bulb" class="size-5" /> Propose a category
+      </.link>
+    </div>
     """
   end
 

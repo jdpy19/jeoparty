@@ -152,6 +152,11 @@ defmodule JeopartyWeb.PartyLive.Show do
               member_count={@member_count}
               class="order-5 lg:order-none lg:col-start-2 lg:row-start-4"
             />
+
+            <PartyComponents.category_proposals_card
+              proposals={@streams.category_proposals}
+              class="order-6 lg:order-none lg:col-start-3 lg:row-start-4"
+            />
           </div>
         </div>
       </div>
@@ -456,6 +461,7 @@ defmodule JeopartyWeb.PartyLive.Show do
     |> stream(:round_winners, Parties.list_winner_leaderboard(party), reset: true)
     |> stream(:round_history, Parties.list_round_history(party), reset: true)
     |> stream(:members, members, reset: true)
+    |> stream(:category_proposals, Parties.list_category_proposals(party), reset: true)
     |> stream(:game_queue, queue_entries(party.game_queue), reset: true)
   end
 

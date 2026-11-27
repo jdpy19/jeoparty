@@ -190,6 +190,10 @@
   max-height: 100%;
 }
 
+#player-lobby .player-game-button {
+  width: min(92vw, 24rem, max(0px, calc(100cqh - 10rem)));
+}
+
 .player-game-screen {
   height: 100vh;
   height: 100dvh;
