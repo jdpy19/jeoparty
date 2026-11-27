@@ -11,7 +11,7 @@ defmodule Jeoparty.Accounts.UserNotifier do
     email =
       new()
       |> to(recipient)
-      |> from({"Jeoparty", "contact@example.com"})
+      |> from({"Jeoparty", Application.get_env(:jeoparty, :mailer_from, "contact@example.com")})
       |> subject(subject)
       |> text_body(body)
 

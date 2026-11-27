@@ -24,7 +24,7 @@ defmodule JeopartyWeb.UserLive.Login do
           </.header>
         </div>
 
-        <div :if={local_mail_adapter?()} class="alert alert-info">
+        <div :if={local_mail_adapter?()} id="local-mail-adapter-banner" class="alert alert-info">
           <.icon name="hero-information-circle" class="size-6 shrink-0" />
           <div>
             <p>You are running the local mail adapter.</p>
@@ -97,6 +97,7 @@ defmodule JeopartyWeb.UserLive.Login do
   end
 
   defp local_mail_adapter? do
-    Application.get_env(:jeoparty, Jeoparty.Mailer)[:adapter] == Swoosh.Adapters.Local
+    System.get_env("RESEND_API_KEY") in [nil, ""] and
+      Application.get_env(:jeoparty, Jeoparty.Mailer)[:adapter] == Swoosh.Adapters.Local
   end
 end

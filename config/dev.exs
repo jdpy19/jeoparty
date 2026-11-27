@@ -1,5 +1,24 @@
 import Config
 
+# Load local development variables before reading database and runtime settings.
+case File.read(Path.expand("../.env", __DIR__)) do
+  {:ok, contents} ->
+    for line <- String.split(contents, "\n"),
+        line = String.trim(line),
+        not String.starts_with?(line, "#"),
+        [key, value] <- [String.split(line, "=", parts: 2)],
+        key = String.trim(key),
+        System.get_env(key) == nil do
+      System.put_env(key, String.trim(value))
+    end
+
+  {:error, :enoent} ->
+    :ok
+
+  {:error, reason} ->
+    raise File.Error, reason: reason, action: "read", path: ".env"
+end
+
 # Configure your database
 config :jeoparty, Jeoparty.Repo,
   port: String.to_integer(System.get_env("DB_PORT", "5432")),
@@ -74,5 +93,5 @@ config :phoenix_live_view,
   # Enable helpful, but potentially expensive runtime checks
   enable_expensive_runtime_checks: true
 
-# Disable swoosh api client as it is only required for production adapters.
+# Disable the Swoosh API client unless Resend is configured at runtime.
 config :swoosh, :api_client, false

@@ -26,6 +26,19 @@ config :jeoparty, JeopartyWeb.Endpoint,
   http: [port: String.to_integer(System.get_env("PORT", "4000"))]
 
 if config_env() == :dev do
+  case System.get_env("RESEND_API_KEY") do
+    key when is_binary(key) and key != "" ->
+      config :jeoparty, Jeoparty.Mailer,
+        adapter: Swoosh.Adapters.Resend,
+        api_key: key
+
+      config :swoosh, :api_client, Swoosh.ApiClient.Req
+      config :jeoparty, :mailer_from, System.get_env("RESEND_FROM_EMAIL", "hello@getsteady.work")
+
+    _ ->
+      :ok
+  end
+
   # Reload browser tabs when matching files change.
   config :jeoparty, JeopartyWeb.Endpoint,
     live_reload: [

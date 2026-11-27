@@ -2,8 +2,6 @@ defmodule Jeoparty.Repo.Migrations.AddAvatarColumnToUsers do
   use Ecto.Migration
 
   def change do
-    alter table(:users) do
-      add :avatar, :string, null: false, default: "owl"
-    end
+    # The preceding migration already adds this column.
   end
 end

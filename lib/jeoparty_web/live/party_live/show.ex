@@ -14,7 +14,17 @@ defmodule JeopartyWeb.PartyLive.Show do
       <div class="min-h-[calc(100vh-5rem)] bg-base-200/40 px-3 py-4 sm:px-6 sm:py-10">
         <div class="mx-auto max-w-6xl">
           <div class="mb-6">
-            <.link navigate={~p"/party"} class="text-sm font-semibold text-primary hover:underline">← All parties</.link>
+            <div class="flex items-center justify-between">
+              <.link navigate={~p"/party"} class="text-sm font-semibold text-primary hover:underline">← All parties</.link>
+              <.link
+                :if={@host?}
+                id="party-settings-link"
+                navigate={~p"/party/#{@party.code}/settings"}
+                class="btn btn-ghost h-12 min-h-12 min-w-0 flex-1 max-w-[180px]"
+              >
+                <.icon name="hero-cog-6-tooth" class="size-5" /> Settings
+              </.link>
+            </div>
             <div class="mt-5 flex items-start justify-between gap-4 sm:gap-8">
               <div class="min-w-0 flex-1">
                 <div class="min-w-0 flex-1">
@@ -43,7 +53,7 @@ defmodule JeopartyWeb.PartyLive.Show do
               </div>
               <div
                 id="party-qr"
-                class="hidden rounded-xl bg-white p-3 shadow-sm ring-1 sm:block sm:[&_svg]:mx-auto sm:[&_svg]:block sm:[&_svg]:size-28"
+                class="hidden rounded-xl bg-white p-3 shadow-sm ring-1 sm:block sm:[&_svg]:mx-auto sm:[&_svg]:block sm:[&_svg]:size-56"
                 aria-label="QR code to join this party"
               >
                 {raw(@qr_svg)}
@@ -70,19 +80,6 @@ defmodule JeopartyWeb.PartyLive.Show do
                 <span class="mt-2 block font-sans text-sm text-slate-500">Tap to close</span>
               </span>
             </button>
-            <div
-              :if={@host?}
-              id="lobby-controls"
-              class="mt-5 flex justify-between w-full max-w-[23rem] gap-3"
-            >
-              <.link
-                id="party-settings-link"
-                navigate={~p"/party/#{@party.code}/settings"}
-                class="btn btn-ghost h-12 min-h-12 min-w-0 flex-1 max-w-[180px]"
-              >
-                <.icon name="hero-cog-6-tooth" class="size-5" /> Settings
-              </.link>
-            </div>
           </div>
 
           <div
