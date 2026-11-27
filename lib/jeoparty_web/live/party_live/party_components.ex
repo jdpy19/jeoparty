@@ -329,6 +329,49 @@ defmodule JeopartyWeb.PartyLive.PartyComponents do
     """
   end
 
+  attr :members, :any, required: true
+  attr :member_count, :integer, required: true
+  attr :class, :any, default: nil
+
+  def lobby_members_card(assigns) do
+    ~H"""
+    <section
+      id="lobby-members-card"
+      class={[
+        "card min-w-0 overflow-hidden border border-base-300 bg-base-100 shadow-sm",
+        @class
+      ]}
+    >
+      <div class="card-body p-4 sm:p-8">
+        <div class="mb-5 flex items-center justify-between gap-3">
+          <h2 class="text-xl font-bold">Lobby members</h2>
+          <span id="lobby-member-count" class="text-sm text-base-content/55">{@member_count}</span>
+        </div>
+        <div id="lobby-members" phx-update="stream" class="flex flex-col gap-3">
+          <div
+            id="lobby-members-empty"
+            class="hidden only:block rounded-xl border border-dashed border-base-300 p-6 text-center text-base-content/50"
+          >
+            Waiting for players to join.
+          </div>
+          <div
+            :for={{id, member} <- @members}
+            id={id}
+            class="flex min-w-0 items-center gap-3 rounded-xl border border-base-300 bg-base-100 p-3"
+          >
+            <img
+              src={Avatar.path(member.user.avatar)}
+              alt=""
+              class="size-10 shrink-0 rounded-full object-cover"
+            />
+            <p class="truncate font-semibold">{member.username}</p>
+          </div>
+        </div>
+      </div>
+    </section>
+    """
+  end
+
   attr :rounds, :any, required: true
   attr :class, :any, default: nil
 

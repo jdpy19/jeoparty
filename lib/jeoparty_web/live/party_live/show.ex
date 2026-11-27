@@ -146,6 +146,12 @@ defmodule JeopartyWeb.PartyLive.Show do
               rounds={@streams.round_history}
               class="order-4 lg:order-none lg:col-start-3 lg:row-start-3"
             />
+
+            <PartyComponents.lobby_members_card
+              members={@streams.members}
+              member_count={@member_count}
+              class="order-5 lg:order-none lg:col-start-2 lg:row-start-4"
+            />
           </div>
         </div>
       </div>

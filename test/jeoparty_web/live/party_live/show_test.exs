@@ -7,6 +7,24 @@ defmodule JeopartyWeb.PartyLive.ShowTest do
   alias Jeoparty.Accounts.Scope
   alias Jeoparty.Parties
 
+  test "lobby members update as players join and leave", %{conn: conn} do
+    host = user_fixture()
+    player = user_fixture()
+    {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Quiz night"})
+
+    {:ok, view, _html} = conn |> log_in_user(host) |> live(~p"/party/#{party.code}")
+    assert has_element?(view, "#lobby-members-empty")
+    assert has_element?(view, "#lobby-member-count", "0")
+
+    {:ok, member} = Parties.join_party(Scope.for_user(player), party.code, "Player One")
+    assert has_element?(view, "#lobby-members #members-#{member.id}", "Player One")
+    assert has_element?(view, "#lobby-member-count", "1")
+
+    {:ok, _} = Parties.leave_party(party, player.id)
+    refute has_element?(view, "#lobby-members #members-#{member.id}")
+    assert has_element?(view, "#lobby-member-count", "0")
+  end
+
   test "host builds and manages the game queue from the party page", %{conn: conn} do
     host = user_fixture()
     {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Quiz night"})
