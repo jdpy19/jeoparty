@@ -5,9 +5,19 @@ defmodule Jeoparty.GamesTest do
 
   alias Jeoparty.Accounts.Scope
   alias Jeoparty.Games
-  alias Jeoparty.Games.{Category, Question}
+  alias Jeoparty.Games.{Category, Question, ScoreEvent}
   alias Jeoparty.Parties
   alias Jeoparty.Repo
+
+  test "final results require all players to submit and all answers to be judged" do
+    members = [%{id: 1}, %{id: 2}]
+    first = %{member_id: 1, result: "correct"}
+    second = %{member_id: 2, result: "incorrect"}
+
+    refute Games.final_responses_ready?(members, [first])
+    refute Games.final_responses_ready?(members, [first, %{second | result: "pending"}])
+    assert Games.final_responses_ready?(members, [first, second])
+  end
 
   test "publishes a complete six by six deck" do
     user = user_fixture()
@@ -174,7 +184,7 @@ defmodule Jeoparty.GamesTest do
     {:ok, party} = Parties.start_game(party, host.id, "jeopardy")
     {:ok, party} = Parties.go_game(party, host.id)
     {:ok, session} = Games.ensure_session(party)
-    [daily_double_id | _] = Games.daily_double_question_ids(session)
+    [daily_double_id, second_daily_double_id] = Games.daily_double_question_ids(session)
     assert session.clue_picker_member_id in [member.id, other_member.id]
 
     {picker, picker_user, non_picker_user} =
@@ -201,6 +211,7 @@ defmodule Jeoparty.GamesTest do
     [attempt] = Games.current_attempts(wagered_session)
     assert attempt.member_id == picker.id
     assert {:ok, _session} = Games.resolve_attempt(party, host.id, attempt.id, "correct")
+    assert {:error, _} = Games.resolve_attempt(party, host.id, attempt.id, "correct")
 
     scores =
       party
@@ -209,8 +220,72 @@ defmodule Jeoparty.GamesTest do
       |> Games.session_scores()
       |> Map.new(&{&1.id, &1.score})
 
-    assert scores[picker.id] == 900
+    assert scores[picker.id] == 450
     assert scores[if(picker.id == member.id, do: other_member.id, else: member.id)] == 0
+
+    assert {:ok, _} = Games.skip_question(party, host.id)
+    assert {:ok, _} = Games.select_question(party, host.id, second_daily_double_id)
+    assert {:ok, wagered_session} = Games.submit_daily_double_wager(party, picker_user.id, 200)
+    [attempt] = Games.current_attempts(wagered_session)
+    assert {:ok, _} = Games.resolve_attempt(party, host.id, attempt.id, "incorrect")
+
+    scores =
+      party
+      |> Games.ensure_session()
+      |> elem(1)
+      |> Games.session_scores()
+      |> Map.new(&{&1.id, &1.score})
+
+    assert scores[picker.id] == 250
+    assert scores[if(picker.id == member.id, do: other_member.id, else: member.id)] == 0
+  end
+
+  test "final wagers add or subtract once from each player's accumulated score" do
+    host = user_fixture()
+    first = user_fixture()
+    second = user_fixture()
+    {:ok, deck} = published_deck(host)
+    {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Jeopardy night"})
+    {:ok, first_member} = Parties.join_party(Scope.for_user(first), party.code, "Player One")
+    {:ok, second_member} = Parties.join_party(Scope.for_user(second), party.code, "Player Two")
+    {:ok, party} = Games.select_deck(party, host.id, deck.id)
+    {:ok, party} = Parties.start_game(party, host.id, "jeopardy")
+    {:ok, party} = Parties.go_game(party, host.id)
+    {:ok, session} = Games.ensure_session(party)
+
+    for member <- [first_member, second_member] do
+      Repo.insert!(%ScoreEvent{
+        session_id: session.id,
+        member_id: member.id,
+        amount: 500,
+        reason: "test"
+      })
+    end
+
+    session |> Ecto.Changeset.change(phase: "final_jeopardy") |> Repo.update!()
+
+    assert {:ok, first_response} =
+             Games.submit_final_response(party, first.id, %{
+               "wager" => "200",
+               "answer" => "Answer"
+             })
+
+    assert {:ok, second_response} =
+             Games.submit_final_response(party, second.id, %{
+               "wager" => "300",
+               "answer" => "Answer"
+             })
+
+    assert {:ok, _} = Games.resolve_final_response(party, host.id, first_response.id, "correct")
+
+    assert {:ok, _} =
+             Games.resolve_final_response(party, host.id, second_response.id, "incorrect")
+
+    assert {:error, _} =
+             Games.resolve_final_response(party, host.id, first_response.id, "correct")
+
+    scores = session |> Games.session_scores() |> Map.new(&{&1.id, &1.score})
+    assert scores == %{first_member.id => 700, second_member.id => 200}
   end
 
   test "rejects buzzes after the host reveals the answer" do

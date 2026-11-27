@@ -9,9 +9,16 @@ defmodule JeopartyWeb.PartyLive.GameTest do
   alias Jeoparty.Games
   alias Jeoparty.Games.Question
   alias Jeoparty.Games.RecentlyKnighted
+  alias Jeoparty.Games.ScoreEvent
   alias Jeoparty.Parties
   alias Jeoparty.Parties.Click
   alias Jeoparty.Repo
+  alias JeopartyWeb.PartyLive.Jeopardy
+
+  test "final winners include everyone tied for the highest score" do
+    scores = [%{id: 1, score: 200}, %{id: 2, score: 700}, %{id: 3, score: 700}]
+    assert Enum.map(Jeopardy.winners(scores), & &1.id) == [2, 3]
+  end
 
   test "shows every fastest-finger result with milliseconds in real time", %{conn: conn} do
     host = user_fixture()
@@ -514,36 +521,49 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     assert Parties.member_for_user(party, player.id).round_clicks == -7
   end
 
-  test "ends click race when the first player reaches the configured target", %{conn: conn} do
+  test "click race shows finish placements until the host ends the round", %{conn: conn} do
     host = user_fixture()
     player = user_fixture()
-
+    second_player = user_fixture()
     {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Quiz night"})
-
-    {:ok, _party} =
-      Parties.update_game_settings(party, host.id, %{"click_race_target" => "2"})
-
-    party = Parties.get_party_by_code(party.code)
+    {:ok, party} = Parties.update_game_settings(party, host.id, %{"click_race_target" => "2"})
     {:ok, member} = Parties.join_party(Scope.for_user(player), party.code, "Player One")
+
+    {:ok, second_member} =
+      Parties.join_party(Scope.for_user(second_player), party.code, "Player Two")
+
     party = prepare_and_start(party, host, "click_race")
 
-    {:ok, host_view, _html} =
-      conn |> log_in_user(host) |> live(~p"/party/#{party.code}/game")
+    {:ok, host_view, _} = conn |> log_in_user(host) |> live(~p"/party/#{party.code}/game")
 
-    click_as_player(conn, player, party, 2)
+    {:ok, first_view, _} =
+      conn |> recycle() |> log_in_user(player) |> live(~p"/party/#{party.code}/game")
 
-    _ = :sys.get_state(host_view.pid)
+    {:ok, second_view, _} =
+      conn |> recycle() |> log_in_user(second_player) |> live(~p"/party/#{party.code}/game")
 
-    refute Parties.get_party_by_code(party.code).game_started
+    for _ <- 1..2, do: first_view |> element("#game-click-button") |> render_click()
+    assert has_element?(first_view, "#click-race-placement", "Winner")
+    assert has_element?(host_view, "#click_race_results-#{member.id}-placement", "1st place")
+    assert Parties.get_party_by_code(party.code).game_started
+    assert {:error, _} = Parties.increment_click(party, player.id)
 
-    assert has_element?(host_view, "#game-winner", "Player One")
-    assert has_element?(host_view, "#click-race-results[data-state='final']")
+    for _ <- 1..2, do: second_view |> element("#game-click-button") |> render_click()
+    assert has_element?(second_view, "#click-race-placement", "2nd place")
 
     assert has_element?(
              host_view,
-             "#click_race_results-#{member.id}[data-rank='1'][data-clicks='2']",
-             "Player One"
+             "#click_race_results-#{second_member.id}-placement",
+             "2nd place"
            )
+
+    assert has_element?(first_view, "#click-race-placement", "Winner")
+
+    host_view |> element("#host-end-round-button") |> render_click()
+    assert_redirect(host_view, ~p"/party/#{party.code}")
+    assert has_element?(first_view, "#lobby-click-button")
+    assert has_element?(second_view, "#lobby-click-button")
+    refute Parties.get_party_by_code(party.code).game_started
 
     assert [%{winner_username: "Player One", winner_clicks: 2}] =
              Parties.list_round_history(party)
@@ -708,6 +728,16 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     refute has_element?(player_view, "#jeopardy-player-holding")
   end
 
+  test "jeopardy remote orders clues by value even when loaded out of order" do
+    category = %{questions: [%{point_value: 600}, %{point_value: 100}, %{point_value: 300}]}
+
+    assert Enum.map(Jeopardy.questions(category), & &1.point_value) == [
+             100,
+             300,
+             600
+           ]
+  end
+
   test "jeopardy broadcasts clues, accepts spoken-answer buzzes, and lets the host skip", %{
     conn: conn
   } do
@@ -716,7 +746,7 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     second_player = user_fixture()
     {:ok, deck} = published_jeopardy_deck(host)
     {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Quiz night"})
-    {:ok, _member} = Parties.join_party(Scope.for_user(player), party.code, "Player One")
+    {:ok, member} = Parties.join_party(Scope.for_user(player), party.code, "Player One")
 
     {:ok, _member} =
       Parties.join_party(Scope.for_user(second_player), party.code, "Player Two")
@@ -738,6 +768,20 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     assert has_element?(host_view, "#reveal-jeopardy-answer-button[disabled]")
     assert has_element?(host_view, "#skip-jeopardy-question-button[disabled]")
 
+    {:ok, tv_view, _html} =
+      conn |> recycle() |> log_in_user(host) |> live(~p"/party/#{party.code}/tv")
+
+    assert has_element?(tv_view, "#tv-game[data-game=jeopardy] #jeopardy-clue-grid")
+
+    assert has_element?(
+             tv_view,
+             "#jeopardy-signature-#{member.id}[src^='data:image/png;base64,']"
+           )
+
+    assert has_element?(host_view, "#jeopardy-signature-#{member.id}")
+    assert has_element?(tv_view, "div#jeopardy-question-#{regular_question.id}")
+    refute has_element?(tv_view, "#tv-game [phx-click]")
+
     {:ok, remote_host_view, _html} =
       conn |> recycle() |> log_in_user(host) |> live(~p"/party/#{party.code}/game")
 
@@ -745,6 +789,40 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     remote_host_view |> element("#toggle-host-mobile-mode") |> render_click()
     assert_patch(remote_host_view, ~p"/party/#{party.code}/game/remote")
     assert has_element?(remote_host_view, "#host-remote-controls")
+
+    for daily_double_id <- daily_double_ids do
+      assert has_element?(
+               remote_host_view,
+               "#remote-jeopardy-question-#{daily_double_id}",
+               "Daily Double"
+             )
+
+      assert has_element?(
+               remote_host_view,
+               "#remote-jeopardy-question-#{daily_double_id}[aria-label*='Daily Double']"
+             )
+
+      refute has_element?(
+               tv_view,
+               "#jeopardy-question-#{daily_double_id}[aria-label*='Daily Double']"
+             )
+
+      refute has_element?(tv_view, "#jeopardy-question-#{daily_double_id}", "Daily Double")
+    end
+
+    for category <- session.deck.categories do
+      questions = Enum.sort_by(category.questions, & &1.point_value)
+
+      questions
+      |> Enum.chunk_every(2, 1, :discard)
+      |> Enum.each(fn [first, second] ->
+        assert has_element?(
+                 remote_host_view,
+                 "#remote-jeopardy-question-#{first.id} + #remote-jeopardy-question-#{second.id}"
+               )
+      end)
+    end
+
     assert has_element?(host_view, "#jeopardy-clue-picker", picker.username)
     assert has_element?(remote_host_view, "#remote-jeopardy-clue-picker", picker.username)
 
@@ -773,11 +851,16 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     refute has_element?(player_view, "#game-click-button")
     refute has_element?(player_view, "#jeopardy-current-clue")
 
-    host_view |> element("#jeopardy-question-#{regular_question.id}") |> render_click()
+    remote_host_view
+    |> element("#remote-jeopardy-question-#{regular_question.id}")
+    |> render_click()
 
     _ = :sys.get_state(player_view.pid)
     _ = :sys.get_state(second_player_view.pid)
     _ = :sys.get_state(remote_host_view.pid)
+    _ = :sys.get_state(tv_view.pid)
+    assert has_element?(tv_view, "#jeopardy-current-clue", regular_question.prompt)
+    refute has_element?(tv_view, "#jeopardy-revealed-answer")
 
     assert has_element?(player_view, "#game-click-button", "Buzz!")
     assert has_element?(second_player_view, "#game-click-button", "Buzz!")
@@ -796,6 +879,8 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     assert has_element?(second_player_view, "#game-click-button", "Buzz!")
     refute has_element?(second_player_view, "#jeopardy-answer-form")
     assert has_element?(host_view, "#jeopardy-first-buzzer", "Player One buzzed first")
+    _ = :sys.get_state(tv_view.pid)
+    assert has_element?(tv_view, "#jeopardy-first-buzzer", "Player One buzzed first")
     assert_push_event(host_view, "jeopardy-buzzed", %{})
     refute_push_event(host_view, "jeopardy-buzzed", %{}, 10)
     refute_push_event(remote_host_view, "jeopardy-buzzed", %{}, 10)
@@ -808,6 +893,9 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     remote_host_view
     |> element("#remote-incorrect-jeopardy-attempt-button")
     |> render_click()
+
+    assert_push_event(tv_view, "jeopardy-result", %{result: "incorrect"}, 2_000)
+    refute_push_event(remote_host_view, "jeopardy-result", %{}, 10)
 
     _ = :sys.get_state(host_view.pid)
     assert has_element?(host_view, "#jeopardy-buzzers-open")
@@ -829,6 +917,9 @@ defmodule JeopartyWeb.PartyLive.GameTest do
              regular_question.response
            )
 
+    _ = :sys.get_state(tv_view.pid)
+    assert has_element?(tv_view, "#jeopardy-revealed-answer", regular_question.response)
+
     assert has_element?(player_view, "#jeopardy-buzzer-closed")
     assert has_element?(second_player_view, "#jeopardy-buzzer-closed")
     refute has_element?(player_view, "#game-click-button")
@@ -838,6 +929,37 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     _ = :sys.get_state(remote_host_view.pid)
     _ = :sys.get_state(host_view.pid)
     assert has_element?(host_view, "#jeopardy-clue-grid")
+  end
+
+  test "TV receives a correct sound event when the host judges an answer", %{conn: conn} do
+    host = user_fixture()
+    player = user_fixture()
+    {:ok, deck} = published_jeopardy_deck(host)
+    {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Quiz night"})
+    {:ok, _} = Parties.join_party(Scope.for_user(player), party.code, "Player One")
+    {:ok, party} = Games.select_deck(party, host.id, deck.id)
+    party = prepare_and_start(party, host, "jeopardy")
+    {:ok, session} = Games.ensure_session(party)
+
+    question =
+      session.deck.categories
+      |> Enum.flat_map(& &1.questions)
+      |> Enum.find(&(&1.id not in Games.daily_double_question_ids(session)))
+
+    {:ok, tv, _} = conn |> log_in_user(host) |> live(~p"/party/#{party.code}/tv")
+
+    {:ok, remote, _} =
+      conn |> recycle() |> log_in_user(host) |> live(~p"/party/#{party.code}/game/remote")
+
+    {:ok, player_view, _} =
+      conn |> recycle() |> log_in_user(player) |> live(~p"/party/#{party.code}/game")
+
+    remote |> element("#remote-jeopardy-question-#{question.id}") |> render_click()
+    player_view |> element("#game-click-button") |> render_click()
+    assert has_element?(remote, "#remote-correct-jeopardy-attempt-button")
+    remote |> element("#remote-correct-jeopardy-attempt-button") |> render_click()
+    assert_push_event(tv, "jeopardy-result", %{result: "correct"}, 2_000)
+    refute_push_event(remote, "jeopardy-result", %{}, 10)
   end
 
   test "animates a Daily Double and lets the selected player wager", %{conn: conn} do
@@ -867,6 +989,9 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     {:ok, host_view, _html} =
       conn |> log_in_user(host) |> live(~p"/party/#{party.code}/game")
 
+    {:ok, tv_view, _html} =
+      conn |> recycle() |> log_in_user(host) |> live(~p"/party/#{party.code}/tv")
+
     {:ok, remote_host_view, _html} =
       conn
       |> recycle()
@@ -883,6 +1008,10 @@ defmodule JeopartyWeb.PartyLive.GameTest do
 
     host_view |> element("#jeopardy-question-#{daily_double_id}") |> render_click()
     assert_push_event(host_view, "daily-double-revealed", %{question_id: ^daily_double_id})
+    assert_push_event(tv_view, "daily-double-revealed", %{question_id: ^daily_double_id}, 2_000)
+    Parties.broadcast(party, :changed)
+    _ = :sys.get_state(tv_view.pid)
+    refute_push_event(tv_view, "daily-double-revealed", %{}, 10)
     _ = :sys.get_state(player_view.pid)
     _ = :sys.get_state(second_player_view.pid)
     _ = :sys.get_state(remote_host_view.pid)
@@ -934,6 +1063,159 @@ defmodule JeopartyWeb.PartyLive.GameTest do
     send(host_view.pid, {:return_to_jeopardy_board, daily_double_question.id})
     _ = :sys.get_state(host_view.pid)
     assert has_element?(host_view, "#jeopardy-clue-grid")
+  end
+
+  test "players can submit a final wager and answer from their controllers", %{conn: conn} do
+    host = user_fixture()
+    player = user_fixture()
+    second_player = user_fixture()
+    {:ok, deck} = published_jeopardy_deck(host)
+    {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Quiz night"})
+    {:ok, member} = Parties.join_party(Scope.for_user(player), party.code, "Player One")
+
+    {:ok, second_member} =
+      Parties.join_party(Scope.for_user(second_player), party.code, "Player Two")
+
+    {:ok, party} = Games.select_deck(party, host.id, deck.id)
+    party = prepare_and_start(party, host, "jeopardy")
+    {:ok, remote, _} = conn |> log_in_user(host) |> live(~p"/party/#{party.code}/game/remote")
+    {:ok, tv, _} = conn |> recycle() |> log_in_user(host) |> live(~p"/party/#{party.code}/tv")
+    player_conn = conn |> recycle() |> log_in_user(player)
+    {:ok, player_view, _} = live(player_conn, ~p"/party/#{party.code}/game")
+    session = Games.current_session(party)
+
+    Repo.insert!(%ScoreEvent{
+      session_id: session.id,
+      member_id: member.id,
+      amount: -125,
+      reason: "test"
+    })
+
+    Repo.insert!(%ScoreEvent{
+      session_id: session.id,
+      member_id: second_member.id,
+      amount: -200,
+      reason: "test"
+    })
+
+    remote |> element("#remote-begin-final-jeopardy-button") |> render_click()
+    assert has_element?(player_view, "#final-response-form")
+    assert has_element?(remote, "#remote-reveal-final-results[disabled]")
+    assert has_element?(player_view, "#final-player-score", "-125")
+
+    assert has_element?(
+             player_view,
+             "#final-response-form input[name='final_response[wager]'][max='0']"
+           )
+
+    player_view
+    |> form("#final-response-form", final_response: %{wager: "1", answer: "My answer"})
+    |> render_submit()
+
+    assert has_element?(player_view, "#final-response-error")
+
+    player_view
+    |> form("#final-response-form", final_response: %{wager: "0", answer: "My answer"})
+    |> render_submit()
+
+    assert has_element?(player_view, "#final-response-submitted")
+    assert has_element?(remote, "#remote-final-responses", "My answer")
+    refute has_element?(tv, "#final-jeopardy-tv", "My answer")
+    assert has_element?(remote, "#remote-reveal-final-results[disabled]")
+
+    assert {:error, _} =
+             Games.submit_final_response(party, player.id, %{
+               "wager" => "0",
+               "answer" => "Changed"
+             })
+
+    {:ok, reconnected, _} = live(player_conn, ~p"/party/#{party.code}/game")
+    assert has_element?(reconnected, "#final-response-submitted")
+
+    assert [%{member_id: id, answer: "My answer"}] =
+             Games.final_responses(Games.current_session(party))
+
+    assert id == member.id
+    [%{id: response_id}] = Games.final_responses(Games.current_session(party))
+
+    assert {:ok, second_response} =
+             Games.submit_final_response(party, second_player.id, %{
+               "wager" => "0",
+               "answer" => "Another answer"
+             })
+
+    remote
+    |> element(
+      "#remote-final-responses button[phx-value-response-id='#{response_id}'][phx-value-result='correct']"
+    )
+    |> render_click()
+
+    assert has_element?(remote, "#remote-reveal-final-results[disabled]")
+
+    remote
+    |> element(
+      "#remote-final-responses button[phx-value-response-id='#{second_response.id}'][phx-value-result='incorrect']"
+    )
+    |> render_click()
+
+    assert has_element?(remote, "#remote-reveal-final-results:not([disabled])")
+    remote |> element("#remote-reveal-final-results") |> render_click()
+    assert has_element?(tv, "#final-jeopardy-results", "My answer")
+    assert has_element?(tv, "#final-jeopardy-results", "Player One")
+    assert has_element?(tv, "#final-jeopardy-results", "correct")
+    assert has_element?(player_view, "#final-results-player")
+    remote |> element("#remote-show-final-winner") |> render_click()
+    assert has_element?(tv, "#final-jeopardy-winner #final-winner-#{member.id}", "Player One")
+    assert has_element?(tv, "#final-winner-#{member.id}", "-125 points")
+    assert has_element?(tv, "#final-standings #final_standings-#{member.id}", "Player One")
+    assert has_element?(tv, "#final-standings #final_standings-#{second_member.id}", "Player Two")
+
+    assert has_element?(
+             tv,
+             "#final-standings #final_standings-#{second_member.id}",
+             "-200 points"
+           )
+
+    assert has_element?(remote, "#remote-finish-jeopardy")
+    remote |> element("#remote-finish-jeopardy") |> render_click()
+    assert has_element?(tv, "#tv-lobby")
+    assert has_element?(player_view, "#lobby-click-button")
+  end
+
+  test "TV waits for the host to initialize a quiz and keeps the final response private", %{
+    conn: conn
+  } do
+    host = user_fixture()
+    {:ok, deck} = published_jeopardy_deck(host)
+    {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Quiz night"})
+    {:ok, party} = Games.select_deck(party, host.id, deck.id)
+    party = prepare_and_start(party, host, "jeopardy")
+    host_conn = log_in_user(conn, host)
+
+    assert is_nil(Games.current_session(party))
+    {:ok, tv, _} = live(host_conn, ~p"/party/#{party.code}/tv")
+    assert has_element?(tv, "#tv-game-loading")
+    assert is_nil(Games.current_session(party))
+
+    {:ok, remote, _} = live(host_conn, ~p"/party/#{party.code}/game/remote")
+    assert has_element?(remote, "#remote-jeopardy-board")
+    assert has_element?(remote, "#remote-begin-final-jeopardy-button[data-confirm]")
+    refute has_element?(remote, "#host-end-round-button")
+    refute has_element?(remote, "#host-game-view")
+    send(tv.pid, :retry_session)
+    _ = :sys.get_state(tv.pid)
+    assert has_element?(tv, "#jeopardy-clue-grid")
+
+    remote |> element("#remote-begin-final-jeopardy-button") |> render_click()
+    assert has_element?(remote, "#remote-final-jeopardy-controls")
+    _ = :sys.get_state(tv.pid)
+    assert has_element?(tv, "#final-jeopardy-tv", "Final clue")
+    refute has_element?(tv, "#final-jeopardy-tv", "Final response")
+    refute has_element?(tv, "#tv-game [phx-click]")
+    refute has_element?(remote, "#host-end-round-button")
+    {:ok, _} = Parties.end_round(party, host.id)
+    _ = :sys.get_state(tv.pid)
+    assert has_element?(tv, "#tv-lobby")
   end
 
   defp click_as_player(conn, player, party, click_count \\ 1) do

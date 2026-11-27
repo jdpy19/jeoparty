@@ -25,6 +25,7 @@ defmodule JeopartyWeb.PartyLive.KnightComponents do
 
   attr :party, :map, required: true
   attr :battle_state, :map, required: true
+  attr :display_only, :boolean, default: false
 
   def arena(assigns) do
     battle_state = assigns.battle_state || %{}
@@ -38,7 +39,12 @@ defmodule JeopartyWeb.PartyLive.KnightComponents do
     ~H"""
     <section id="knight-host-arena" class="relative mt-4 w-full">
       <.active_arena battle_state={@battle_state} event_text={@event_text} />
-      <.round_summary :if={@round_over?} party={@party} battle_state={@battle_state} />
+      <.round_summary
+        :if={@round_over?}
+        party={@party}
+        battle_state={@battle_state}
+        display_only={@display_only}
+      />
     </section>
     """
   end
@@ -70,6 +76,7 @@ defmodule JeopartyWeb.PartyLive.KnightComponents do
 
   attr :party, :map, required: true
   attr :battle_state, :map, required: true
+  attr :display_only, :boolean, required: true
 
   defp round_summary(assigns) do
     assigns =
@@ -101,6 +108,7 @@ defmodule JeopartyWeb.PartyLive.KnightComponents do
           color-coded snacks.
         </p>
         <button
+          :if={not @display_only}
           id="play-knight-again-button"
           type="button"
           phx-click="play_knight_again"

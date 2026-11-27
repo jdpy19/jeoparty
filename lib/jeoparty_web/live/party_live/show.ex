@@ -3,9 +3,7 @@ defmodule JeopartyWeb.PartyLive.Show do
 
   alias Jeoparty.Games
   alias Jeoparty.Parties
-  alias JeopartyWeb.PartyLive.PartyComponents
-
-  @qr_size 200
+  alias JeopartyWeb.PartyLive.{GameResults, Invitation, PartyComponents}
 
   @impl true
   def render(assigns) do
@@ -32,6 +30,24 @@ defmodule JeopartyWeb.PartyLive.Show do
                   <h1 class="mt-2 truncate text-3xl font-black tracking-tight sm:text-6xl">
                     {@party.name}
                   </h1>
+                  <div class="mt-3 flex flex-wrap gap-2">
+                    <.link
+                      id="open-tv-display"
+                      href={~p"/party/#{@party.code}/tv"}
+                      target="_blank"
+                      rel="noopener"
+                      class="btn btn-outline btn-sm"
+                    >
+                      <.icon name="hero-tv" class="size-5" /> TV display
+                    </.link>
+                    <.link
+                      id="open-host-remote"
+                      navigate={~p"/party/#{@party.code}/game/remote"}
+                      class="btn btn-outline btn-sm"
+                    >
+                      <.icon name="hero-device-phone-mobile" class="size-5" /> Host remote
+                    </.link>
+                  </div>
                 </div>
                 <p class="mt-5 text-sm text-base-content/60 sm:text-base">
                   Share this code with your players:
@@ -109,7 +125,6 @@ defmodule JeopartyWeb.PartyLive.Show do
               party={@party}
               game_mode_form={@game_mode_form}
               game_mode_options={game_mode_options()}
-              game_deck_form={@game_deck_form}
               deck_options={published_deck_options(@published_decks)}
               development_mode?={development_mode?()}
               class="lg:col-span-3 lg:col-start-1 lg:row-start-2"
@@ -149,24 +164,14 @@ defmodule JeopartyWeb.PartyLive.Show do
             />
 
             <PartyComponents.leaderboard_card
-              winners={@streams.round_winners}
+              members={@streams.members}
+              member_count={@member_count}
               class="order-3 lg:order-none lg:col-start-2 lg:row-start-3"
             />
 
             <PartyComponents.round_history_card
               rounds={@streams.round_history}
               class="order-4 lg:order-none lg:col-start-3 lg:row-start-3"
-            />
-
-            <PartyComponents.lobby_members_card
-              members={@streams.members}
-              member_count={@member_count}
-              class="order-5 lg:order-none lg:col-start-2 lg:row-start-4"
-            />
-
-            <PartyComponents.category_proposals_card
-              proposals={@streams.category_proposals}
-              class="order-6 lg:order-none lg:col-start-3 lg:row-start-4"
             />
           </div>
         </div>
@@ -196,11 +201,7 @@ defmodule JeopartyWeb.PartyLive.Show do
           host? ->
             socket = subscribe_to_party(socket, party)
 
-            join_url =
-              public_url(
-                ~p"/party/#{party.code}/join?party_code=#{party.code}",
-                url(~p"/party/#{party.code}/join?party_code=#{party.code}")
-              )
+            join_url = Invitation.join_url(party)
 
             {:ok,
              socket
@@ -208,7 +209,7 @@ defmodule JeopartyWeb.PartyLive.Show do
              |> assign(:host?, host?)
              |> assign(:current_member, current_member)
              |> assign(:join_url, join_url)
-             |> assign(:qr_svg, qr_svg(join_url))
+             |> assign(:qr_svg, Invitation.qr_svg(join_url))
              |> refresh_party()}
 
           true ->
@@ -222,17 +223,6 @@ defmodule JeopartyWeb.PartyLive.Show do
     socket
   end
 
-  defp qr_svg(join_url) do
-    join_url
-    |> QRCodeEx.encode()
-    |> QRCodeEx.svg(width: @qr_size)
-    |> String.replace(
-      "<svg ",
-      ~s(<svg viewBox="0 0 #{@qr_size} #{@qr_size}" preserveAspectRatio="xMidYMid meet" ),
-      global: false
-    )
-  end
-
   @impl true
   def handle_info({:changed, _party_id}, socket), do: {:noreply, refresh_party(socket)}
 
@@ -244,14 +234,21 @@ defmodule JeopartyWeb.PartyLive.Show do
   end
 
   @impl true
-  def handle_event("enqueue_game", %{"game" => %{"game_mode" => game_mode}}, socket) do
+  def handle_event("enqueue_game", %{"game" => %{"game_mode" => game_mode} = params}, socket) do
     case Parties.enqueue_game(
            socket.assigns.party,
            socket.assigns.current_scope.user.id,
-           game_mode
+           game_mode,
+           params["deck_id"]
          ) do
-      {:ok, _party} -> {:noreply, refresh_party(socket)}
-      _ -> {:noreply, put_flash(socket, :error, "That game could not be queued.")}
+      {:ok, _party} ->
+        {:noreply, refresh_party(socket)}
+
+      {:error, :deck_not_found} ->
+        {:noreply, put_flash(socket, :error, "Choose a published Jeopardy deck.")}
+
+      _ ->
+        {:noreply, put_flash(socket, :error, "That game could not be queued.")}
     end
   end
 
@@ -296,26 +293,6 @@ defmodule JeopartyWeb.PartyLive.Show do
     end
   end
 
-  def handle_event("select_deck", %{"game_deck" => %{"deck_id" => deck_id}}, socket) do
-    case Integer.parse(deck_id) do
-      {deck_id, ""} ->
-        case Games.select_deck(
-               socket.assigns.party,
-               socket.assigns.current_scope.user.id,
-               deck_id
-             ) do
-          {:ok, _party} ->
-            {:noreply, refresh_party(socket) |> put_flash(:info, "Jeopardy deck selected.")}
-
-          _ ->
-            {:noreply, put_flash(socket, :error, "That deck is not available.")}
-        end
-
-      _ ->
-        {:noreply, socket}
-    end
-  end
-
   def handle_event("enter_test_mode", _params, socket) do
     case Parties.start_game(
            socket.assigns.party,
@@ -353,8 +330,8 @@ defmodule JeopartyWeb.PartyLive.Show do
     end
   end
 
-  def handle_event("select_game_mode", %{"game" => %{"game_mode" => game_mode}}, socket) do
-    {:noreply, assign(socket, :game_mode_form, to_form(%{"game_mode" => game_mode}, as: :game))}
+  def handle_event("select_game_mode", %{"game" => params}, socket) do
+    {:noreply, assign(socket, :game_mode_form, to_form(params, as: :game))}
   end
 
   def handle_event("validate_username", %{"player" => params}, socket) do
@@ -453,7 +430,12 @@ defmodule JeopartyWeb.PartyLive.Show do
 
   defp refresh_party(socket) do
     party = Parties.get_party_by_code(socket.assigns.party.code)
-    members = Parties.list_members(party)
+
+    members =
+      party
+      |> Parties.list_members()
+      |> GameResults.lobby_leaderboard()
+
     current_member = Parties.member_for_user(party, socket.assigns.current_scope.user.id)
     first_click = Parties.first_click(party)
 
@@ -466,17 +448,15 @@ defmodule JeopartyWeb.PartyLive.Show do
     |> assign(:member_count, length(members))
     |> assign(:queue_count, length(party.game_queue))
     |> assign(:first_click, first_click)
-    |> assign(:game_mode_form, to_form(%{"game_mode" => party.game_mode}, as: :game))
+    |> assign_new(:game_mode_form, fn -> to_form(%{"game_mode" => party.game_mode}, as: :game) end)
     |> assign(:published_decks, Games.list_published_decks(socket.assigns.current_scope))
-    |> assign(
-      :game_deck_form,
-      to_form(%{"deck_id" => to_string(party.game_deck_id || "")}, as: :game_deck)
-    )
-    |> stream(:round_winners, Parties.list_winner_leaderboard(party), reset: true)
     |> stream(:round_history, Parties.list_round_history(party), reset: true)
     |> stream(:members, members, reset: true)
-    |> stream(:category_proposals, Parties.list_category_proposals(party), reset: true)
-    |> stream(:game_queue, queue_entries(party.game_queue), reset: true)
+    |> stream(
+      :game_queue,
+      queue_entries(party.game_queue, Games.list_published_decks(socket.assigns.current_scope)),
+      reset: true
+    )
   end
 
   defp game_mode_options do
@@ -487,11 +467,20 @@ defmodule JeopartyWeb.PartyLive.Show do
     [{"Choose a published deck", ""} | Enum.map(decks, &{&1.name, to_string(&1.id)})]
   end
 
-  defp queue_entries(queue) do
+  defp queue_entries(queue, decks) do
     queue
     |> Enum.with_index()
-    |> Enum.map(fn {mode, index} ->
-      %{id: "queue-#{index}", mode: mode, index: index, position: index + 1}
+    |> Enum.map(fn {entry, index} ->
+      {mode, deck_id} = Parties.queued_game(entry)
+      deck = Enum.find(decks, &(&1.id == deck_id))
+
+      %{
+        id: "queue-#{index}",
+        mode: mode,
+        deck_name: deck && deck.name,
+        index: index,
+        position: index + 1
+      }
     end)
   end
 

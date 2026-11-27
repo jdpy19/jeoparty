@@ -32,6 +32,11 @@ config :jeoparty, Oban, testing: :manual, queues: false, plugins: false
 # Disable swoosh api client as it is only required for production adapters
 config :swoosh, :api_client, false
 
+config :jeoparty, Jeoparty.Games.DeckGenerator,
+  api_key: "test-key",
+  model: "gpt-5-mini",
+  request_options: [plug: {Req.Test, Jeoparty.Games.DeckGenerator}]
+
 # Print only warnings and errors during test
 config :logger, level: :warning
 

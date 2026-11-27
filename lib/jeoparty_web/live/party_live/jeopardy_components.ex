@@ -17,6 +17,9 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
   attr :completed_question_ids, :list, default: []
   attr :scores, :any, required: true
   attr :final_responses, :any, required: true
+  attr :final_winners, :list, default: []
+  attr :final_standings, :any, required: true
+  attr :display_only, :boolean, default: false
 
   def host_display(assigns) do
     ~H"""
@@ -24,8 +27,20 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
       id="jeopardy-host-board"
       class="fixed inset-0 z-30 grid grid-cols-[minmax(13rem,18rem)_minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-3 overflow-auto bg-black p-3 shadow-[0_20px_55px_rgba(0,0,0,0.42)] sm:p-5"
     >
-      <.host_nav party={@party} session={@session} active_attempt={@active_attempt} />
+      <.host_nav
+        :if={not @display_only}
+        party={@party}
+        session={@session}
+        active_attempt={@active_attempt}
+      />
+      <div :if={@display_only} class="col-span-2 flex items-center justify-between gap-3 text-white">
+        <p class="text-lg font-black tracking-tight">{@party.name}</p>
+        <p class="text-sm font-bold uppercase tracking-widest text-white/65">
+          Round {@party.round_number}
+        </p>
+      </div>
       <.host_stage
+        :if={@session.phase not in ["final_jeopardy", "final_results", "final_winner"]}
         session={@session}
         active_attempt={@active_attempt}
         late_attempts={@late_attempts}
@@ -33,8 +48,20 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
         daily_double_member={@daily_double_member}
         daily_double_max_wager={@daily_double_max_wager}
         completed_question_ids={@completed_question_ids}
+        display_only={@display_only}
       />
-      <.final_panel session={@session} responses={@final_responses} />
+      <.final_panel :if={not @display_only} session={@session} responses={@final_responses} />
+      <.final_tv_panel :if={@display_only && @session.phase == "final_jeopardy"} session={@session} />
+      <.final_results
+        :if={@session.phase == "final_results"}
+        session={@session}
+        responses={@final_responses}
+      />
+      <.final_winner
+        :if={@session.phase == "final_winner"}
+        winners={@final_winners}
+        standings={@final_standings}
+      />
       <.scoreboard clue_picker={@clue_picker} scores={@scores} />
     </div>
     """
@@ -108,6 +135,7 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
   attr :daily_double_member, :any, default: nil
   attr :daily_double_max_wager, :integer, default: 0
   attr :completed_question_ids, :list, default: []
+  attr :display_only, :boolean, default: false
 
   defp host_stage(assigns) do
     ~H"""
@@ -125,8 +153,88 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
           daily_double={@daily_double}
         />
       <% true -> %>
-        <.board session={@session} completed_question_ids={@completed_question_ids} />
+        <.board
+          session={@session}
+          completed_question_ids={@completed_question_ids}
+          display_only={@display_only}
+        />
     <% end %>
+    """
+  end
+
+  attr :form, :any, required: true
+  attr :submitted, :boolean, required: true
+  attr :error, :any, default: nil
+  attr :max_wager, :integer, required: true
+  attr :score, :integer, required: true
+
+  def final_player(%{submitted: true} = assigns) do
+    ~H"""
+    <.locked
+      id="final-response-submitted"
+      title="Answer submitted"
+      message="Waiting for the host to review your answer."
+      highlighted={true}
+    />
+    """
+  end
+
+  def final_player(assigns) do
+    ~H"""
+    <div
+      id="final-jeopardy-player"
+      class="jeopardy-surface h-full w-full overflow-y-auto rounded-2xl border-4 border-jeopardy-highlight px-5 py-6 text-jeopardy-cream"
+    >
+      <div class="mx-auto max-w-md">
+        <p class="text-center text-sm font-black uppercase tracking-[0.25em] text-jeopardy-highlight">
+          Final Jeopardy
+        </p>
+        <h2 class="mt-3 text-center text-2xl font-black uppercase">Your wager and answer</h2>
+        <p class="mt-2 text-center text-sm text-blue-100/70">
+          Watch the TV for the clue. You can wager up to ${@max_wager}.
+        </p>
+        <div id="final-player-score" class="mt-5 text-center">
+          <p class="text-xs font-bold uppercase tracking-widest text-blue-100/70">Your points</p>
+          <p class="mt-1 font-mono text-4xl font-black text-jeopardy-highlight">{@score}</p>
+        </div>
+        <.form
+          for={@form}
+          id="final-response-form"
+          phx-submit="submit_final_response"
+          class="mt-5 space-y-4"
+        >
+          <.input
+            field={@form[:wager]}
+            type="number"
+            min="0"
+            max={@max_wager}
+            label="Wager"
+            required
+            class="h-12 w-full rounded-lg border-2 border-jeopardy-highlight bg-jeopardy-night px-3 text-lg text-jeopardy-cream"
+          />
+          <.input
+            field={@form[:answer]}
+            type="textarea"
+            label="Your answer"
+            maxlength="500"
+            required
+            class="min-h-24 w-full rounded-lg border-2 border-jeopardy-highlight bg-jeopardy-night p-3 text-lg text-jeopardy-cream"
+          />
+          <p
+            :if={@error}
+            id="final-response-error"
+            role="alert"
+            class="text-sm font-semibold text-red-200"
+          >
+            {@error}
+          </p>
+          <.button
+            id="submit-final-response"
+            class="btn h-14 w-full border-0 bg-jeopardy-highlight font-black uppercase text-jeopardy-ink"
+          >Submit answer</.button>
+        </.form>
+      </div>
+    </div>
     """
   end
 
@@ -220,6 +328,7 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
 
   attr :session, :map, required: true
   attr :completed_question_ids, :list, default: []
+  attr :display_only, :boolean, default: false
 
   defp board(assigns) do
     assigns = assign(assigns, :categories, Jeopardy.categories(assigns.session))
@@ -228,7 +337,13 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
     <div class="col-start-2 row-start-2 overflow-x-auto border border-black bg-black">
       <div
         id="jeopardy-clue-grid"
-        class="jeopardy-board-grid grid min-w-[52rem] grid-cols-6 grid-rows-[4.25rem_repeat(6,4.25rem)] gap-[3px] bg-black p-[2px]"
+        class={[
+          "jeopardy-board-grid grid min-w-[52rem] grid-cols-6 gap-[3px] bg-black p-[2px]",
+          if(@display_only,
+            do: "h-full min-h-[32rem] grid-rows-[repeat(7,minmax(0,1fr))]",
+            else: "grid-rows-[4.25rem_repeat(6,4.25rem)]"
+          )
+        ]}
       >
         <div
           :for={category <- @categories}
@@ -240,28 +355,139 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
         <%= for position <- 1..6 do %>
           <%= for category <- @categories do %>
             <% question = Jeopardy.question_at(category, position) %>
-            <button
+            <.dynamic_tag
+              tag_name={if(@display_only, do: "div", else: "button")}
               id={"jeopardy-question-#{question.id}"}
-              type="button"
-              phx-click="select_question"
-              phx-value-question-id={question.id}
+              {%{type: if(@display_only, do: nil, else: "button"), disabled: not @display_only && Jeopardy.completed?(question.id, @completed_question_ids)}}
+              phx-click={if(@display_only, do: nil, else: "select_question")}
+              phx-value-question-id={if(@display_only, do: nil, else: question.id)}
               aria-label={"#{category.name} for $#{question.point_value}"}
-              disabled={Jeopardy.completed?(question.id, @completed_question_ids)}
               class={[
                 "jeopardy-value jeopardy-tile grid h-full w-full place-items-center border-0 bg-jeopardy-blue p-4 text-jeopardy-gold transition duration-150 focus-visible:z-10 focus-visible:outline-4 focus-visible:outline-offset-[-4px] focus-visible:outline-white",
                 Jeopardy.completed?(question.id, @completed_question_ids) && "cursor-not-allowed",
-                not Jeopardy.completed?(question.id, @completed_question_ids) &&
+                not @display_only && not Jeopardy.completed?(question.id, @completed_question_ids) &&
                   "hover:z-10 hover:brightness-110 active:brightness-90"
               ]}
             >
               <span :if={not Jeopardy.completed?(question.id, @completed_question_ids)}>
                 ${question.point_value}
               </span>
-            </button>
+            </.dynamic_tag>
           <% end %>
         <% end %>
       </div>
     </div>
+    """
+  end
+
+  attr :session, :map, required: true
+
+  defp final_tv_panel(assigns) do
+    ~H"""
+    <section
+      id="final-jeopardy-tv"
+      class="jeopardy-slide col-start-2 row-start-2 grid place-items-center border-4 border-black p-8 text-center text-white"
+    >
+      <div>
+        <h2 class="text-4xl font-black uppercase tracking-widest text-jeopardy-gold">
+          Final Jeopardy
+        </h2>
+        <p class="mx-auto mt-10 max-w-3xl text-3xl font-bold sm:text-5xl">
+          {@session.deck.final_prompt}
+        </p>
+        <p class="mt-10 text-lg font-semibold text-white/65">Waiting for players and the host…</p>
+      </div>
+    </section>
+    """
+  end
+
+  attr :session, :map, required: true
+  attr :responses, :any, required: true
+
+  defp final_results(assigns) do
+    ~H"""
+    <section
+      id="final-jeopardy-results"
+      class="col-start-2 row-start-2 overflow-y-auto border-4 border-black bg-jeopardy-blue p-6 text-white sm:p-8"
+    >
+      <h2 class="text-center text-3xl font-black uppercase tracking-widest text-jeopardy-gold">
+        Final Jeopardy results
+      </h2>
+      <p class="mt-4 text-center text-lg">
+        Correct answer: <strong>{@session.deck.final_response}</strong>
+      </p>
+      <div id="final-results-list" phx-update="stream" class="mx-auto mt-6 grid max-w-3xl gap-3">
+        <div
+          :for={{id, response} <- @responses}
+          id={id}
+          class="rounded-xl border-2 border-jeopardy-gold/40 bg-jeopardy-navy p-4"
+        >
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="text-xl font-black">{response.username}</p>
+            <span class={[
+              "font-black uppercase",
+              if(response.result == "correct", do: "text-green-300", else: "text-red-300")
+            ]}>{response.result}</span>
+          </div>
+          <p class="mt-2 break-words text-lg">{response.answer}</p>
+          <p class="mt-1 text-sm text-blue-100/70">Wager: ${response.wager}</p>
+        </div>
+      </div>
+    </section>
+    """
+  end
+
+  attr :winners, :list, required: true
+  attr :standings, :any, required: true
+
+  defp final_winner(assigns) do
+    ~H"""
+    <section
+      id="final-jeopardy-winner"
+      class="col-start-2 row-start-2 grid place-items-center overflow-y-auto border-4 border-black bg-jeopardy-blue p-6 text-center text-white sm:p-10"
+    >
+      <div>
+        <p class="text-sm font-black uppercase tracking-[0.3em] text-jeopardy-gold">Final results</p>
+        <h2 class="mt-4 text-4xl font-black uppercase text-jeopardy-gold sm:text-6xl">
+          {if(length(@winners) == 1, do: "Winner", else: "Winners")}
+        </h2>
+        <div class="mt-8 flex flex-wrap justify-center gap-6">
+          <div
+            :for={winner <- @winners}
+            id={"final-winner-#{winner.id}"}
+            class="min-w-0 rounded-2xl border-2 border-jeopardy-gold/60 bg-jeopardy-navy p-6"
+          >
+            <img
+              src={Avatar.path(winner.avatar)}
+              alt=""
+              class="mx-auto size-20 rounded-full border-4 border-jeopardy-gold object-cover"
+            />
+            <p class="mt-4 break-words text-3xl font-black">{winner.username}</p>
+            <p class="mt-2 font-mono text-2xl font-black text-jeopardy-gold">{winner.score} points</p>
+          </div>
+        </div>
+        <div
+          id="final-standings"
+          phx-update="stream"
+          class="mx-auto mt-8 grid max-w-2xl gap-2 text-left"
+        >
+          <div
+            :for={{id, player} <- @standings}
+            id={id}
+            class="flex items-center gap-3 rounded-xl border border-white/15 bg-jeopardy-navy px-4 py-3"
+          >
+            <span class="w-8 shrink-0 font-mono font-black text-jeopardy-gold">#{player.rank}</span>
+            <img
+              src={Avatar.path(player.avatar)}
+              alt=""
+              class="size-10 shrink-0 rounded-full object-cover"
+            />
+            <span class="min-w-0 flex-1 truncate font-bold">{player.username}</span>
+            <span class="shrink-0 font-mono font-black text-jeopardy-gold">{player.score} points</span>
+          </div>
+        </div>
+      </div>
+    </section>
     """
   end
 
@@ -370,7 +596,18 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
               alt=""
               class="size-10 shrink-0 rounded-full border-2 border-jeopardy-yellow bg-jeopardy-blue object-cover"
             />
-            <span class="truncate"><span class="mr-2 font-mono font-black text-jeopardy-highlight">#{score.rank}</span>{score.username}</span>
+            <div class="min-w-0">
+              <p class="truncate">
+                <span class="mr-2 font-mono font-black text-jeopardy-highlight">#{score.rank}</span>{score.username}
+              </p>
+              <img
+                :if={is_binary(score.signature) && score.signature != ""}
+                id={"jeopardy-signature-#{score.id}"}
+                src={score.signature}
+                alt={"#{score.username}'s signature"}
+                class="mt-2 h-10 max-w-full rounded bg-white object-contain"
+              />
+            </div>
           </div>
           <span class="font-mono font-black text-jeopardy-highlight">{score.score}</span>
         </div>
@@ -480,13 +717,16 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
           phx-submit="submit_daily_double_wager"
           class="mt-6 grid gap-8"
         >
-          <div class="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 [&_.label]:text-jeopardy-highlight">
+          <div class="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1 [&_.fieldset]:m-0 [&_.fieldset]:p-0">
+            <label for={@form[:wager].id} class="text-sm font-semibold text-jeopardy-highlight">
+              Wager
+            </label>
+            <span aria-hidden="true"></span>
             <.input
               field={@form[:wager]}
               type="number"
               min="0"
               max={@max_wager}
-              label="Wager"
               class="h-16 w-full rounded-lg border-2 border-jeopardy-highlight bg-jeopardy-night px-4 text-center font-mono text-2xl font-black text-jeopardy-cream caret-jeopardy-highlight outline-none focus:ring-4 focus:ring-jeopardy-highlight/25"
             />
             <button
@@ -546,9 +786,13 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
   attr :jeopardy_completed_question_ids, :list, default: []
   attr :jeopardy_board_complete, :boolean, default: false
   attr :final_responses, :any, default: []
+  attr :final_results_ready, :boolean, default: false
   attr :members, :list, default: []
 
   def remote_controls(assigns) do
+    assigns =
+      assign(assigns, :daily_double_ids, Jeopardy.daily_double_ids(assigns.jeopardy_session))
+
     ~H"""
     <div
       id="host-remote-controls"
@@ -590,10 +834,15 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
                 <h2 class="text-xl font-black uppercase text-white">Choose a clue</h2>
               </div>
               <button
-                :if={@jeopardy_board_complete}
                 id="remote-begin-final-jeopardy-button"
                 type="button"
                 phx-click="begin_final_jeopardy"
+                data-confirm={
+                  if(@jeopardy_board_complete,
+                    do: nil,
+                    else: "Start Final Jeopardy and leave the remaining clues unplayed?"
+                  )
+                }
                 class="min-h-12 border-2 border-black bg-jeopardy-gold px-4 font-black uppercase text-jeopardy-navy"
               >
                 Final Jeopardy
@@ -603,7 +852,7 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
               id="remote-jeopardy-board"
               class="grid grid-cols-3 gap-[3px] bg-black p-[3px] sm:grid-cols-6"
             >
-              <%= for category <- @jeopardy_session.deck.categories do %>
+              <%= for category <- Jeopardy.categories(@jeopardy_session) do %>
                 <div class="grid gap-[3px] bg-black">
                   <p
                     class="flex h-12 items-center justify-center overflow-hidden bg-jeopardy-blue px-1 text-center text-[0.65rem] font-black uppercase leading-tight text-white"
@@ -611,17 +860,30 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
                   >
                     {category.name}
                   </p>
-                  <%= for question <- category.questions do %>
+                  <%= for question <- Jeopardy.questions(category) do %>
                     <button
                       id={"remote-jeopardy-question-#{question.id}"}
                       type="button"
                       phx-click="select_question"
                       phx-value-question-id={question.id}
                       disabled={question.id in @jeopardy_completed_question_ids}
-                      class="h-14 min-h-14 border-0 bg-jeopardy-blue p-4 text-base font-black text-jeopardy-gold transition hover:brightness-110 disabled:text-transparent"
+                      aria-label={"#{category.name} for $#{question.point_value}#{if(question.id in @daily_double_ids and question.id not in @jeopardy_completed_question_ids, do: ", Daily Double", else: "")}"}
+                      class={[
+                        "h-14 min-h-14 border-0 px-1 text-base font-black text-jeopardy-gold transition hover:brightness-110 disabled:text-transparent",
+                        if(
+                          question.id in @daily_double_ids &&
+                            question.id not in @jeopardy_completed_question_ids,
+                          do: "bg-jeopardy-navy ring-2 ring-inset ring-jeopardy-gold",
+                          else: "bg-jeopardy-blue"
+                        )
+                      ]}
                     >
                       <span :if={question.id not in @jeopardy_completed_question_ids}>
                         ${question.point_value}
+                        <span
+                          :if={question.id in @daily_double_ids}
+                          class="block text-[0.6rem] font-bold uppercase leading-tight"
+                        >Daily Double</span>
                       </span>
                     </button>
                   <% end %>
@@ -642,16 +904,22 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
                 </p>
               </div>
               <div id="remote-final-responses" class="grid gap-3" phx-update="stream">
-                <p class="hidden only:block text-center text-sm text-white/65">
+                <p
+                  id="remote-final-responses-empty"
+                  class="hidden only:block text-center text-sm text-white/65"
+                >
                   Waiting for responses…
                 </p>
                 <div
                   :for={{id, response} <- @final_responses}
-                  id={"remote-#{id}"}
+                  id={id}
                   class="border-2 border-black bg-white p-4 text-jeopardy-navy"
                 >
                   <p class="font-black">{response.username} · ${response.wager}</p>
                   <p class="mt-1 text-sm">{response.answer}</p>
+                  <p :if={response.result != "pending"} class="mt-2 font-black uppercase">
+                    {response.result}
+                  </p>
                   <div :if={response.result == "pending"} class="mt-3 grid grid-cols-2 gap-2">
                     <button
                       type="button"
@@ -674,6 +942,42 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
                   </div>
                 </div>
               </div>
+              <p :if={not @final_results_ready} class="text-sm text-blue-100/70">
+                Wait for every player to submit, then judge each answer.
+              </p>
+              <button
+                id="remote-reveal-final-results"
+                type="button"
+                phx-click="reveal_final_results"
+                disabled={not @final_results_ready}
+                class="btn btn-primary w-full"
+              >Show results on TV</button>
+            </div>
+          <% @jeopardy_session.phase == "final_results" -> %>
+            <div
+              id="remote-final-results-controls"
+              class="grid gap-4 rounded-xl bg-jeopardy-navy p-5 text-center"
+            >
+              <p class="text-xl font-black text-jeopardy-gold">Results are on the TV</p>
+              <button
+                id="remote-show-final-winner"
+                type="button"
+                phx-click="reveal_final_winner"
+                class="btn btn-primary w-full"
+              >Show winner</button>
+            </div>
+          <% @jeopardy_session.phase == "final_winner" -> %>
+            <div
+              id="remote-final-winner-controls"
+              class="grid gap-4 rounded-xl bg-jeopardy-navy p-5 text-center"
+            >
+              <p class="text-xl font-black text-jeopardy-gold">Winner is on the TV</p>
+              <button
+                id="remote-finish-jeopardy"
+                type="button"
+                phx-click="end_round"
+                class="btn btn-primary w-full"
+              >End round</button>
             </div>
           <% true -> %>
             <div id="remote-jeopardy-clue-controls" class="grid gap-3">
@@ -808,13 +1112,15 @@ defmodule JeopartyWeb.PartyLive.JeopardyComponents do
             --.-
           </span>
         </div>
-        <GameComponents.host_controls
-          party={@party}
-          go_timer={@go_timer}
-          gamepad_inputs={[]}
-          battle_state={@party.battle_state || %{}}
-        />
       <% end %>
+      <GameComponents.host_controls
+        :if={@party.game_mode != "jeopardy" || @party.game_armed || @party.game_queue != []}
+        party={@party}
+        show_end_round={false}
+        go_timer={@go_timer}
+        gamepad_inputs={[]}
+        battle_state={@party.battle_state || %{}}
+      />
     </div>
     """
   end

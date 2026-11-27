@@ -40,12 +40,21 @@ defmodule JeopartyWeb.PartyLive.Jeopardy do
   def scores(%{game_mode: "jeopardy"}, session), do: Games.session_scores(session)
   def scores(_party, _session), do: []
 
+  def winners([]), do: []
+
+  def winners(scores) do
+    max_score = scores |> Enum.map(& &1.score) |> Enum.max()
+    Enum.filter(scores, &(&1.score == max_score))
+  end
+
   def final_responses(%{game_mode: "jeopardy"}, session),
     do: Games.final_responses(session)
 
   def final_responses(_party, _session), do: []
 
   def categories(session), do: Enum.sort_by(session.deck.categories, & &1.position)
+
+  def questions(category), do: Enum.sort_by(category.questions, & &1.point_value)
 
   def question_at(category, position),
     do: Enum.find(category.questions, &(&1.position == position))
@@ -60,6 +69,8 @@ defmodule JeopartyWeb.PartyLive.Jeopardy do
 
   def daily_double?(%{current_question_id: nil}), do: false
   def daily_double?(session), do: Games.daily_double?(session, session.current_question_id)
+
+  def daily_double_ids(session), do: Games.daily_double_question_ids(session)
 
   def daily_double_started?(
         %{assigns: %{jeopardy_session: previous_session}},

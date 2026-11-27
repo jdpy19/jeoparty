@@ -115,7 +115,6 @@ defmodule JeopartyWeb.PartyLive.PartyComponents do
   attr :party, :any, required: true
   attr :game_mode_form, :any, required: true
   attr :game_mode_options, :list, required: true
-  attr :game_deck_form, :any, required: true
   attr :deck_options, :list, required: true
   attr :development_mode?, :boolean, default: false
   attr :class, :any, default: nil
@@ -146,6 +145,14 @@ defmodule JeopartyWeb.PartyLive.PartyComponents do
             aria-label="Game mode"
             class="select select-bordered min-w-48 w-full sm:w-auto"
           />
+          <.input
+            :if={@game_mode_form[:game_mode].value == "jeopardy"}
+            field={@game_mode_form[:deck_id]}
+            type="select"
+            options={@deck_options}
+            aria-label="Jeopardy deck"
+            required
+          />
           <.button id="queue-game-button" class="btn btn-primary w-full sm:w-auto">
             Add to queue
           </.button>
@@ -160,31 +167,6 @@ defmodule JeopartyWeb.PartyLive.PartyComponents do
           Enter Test Mode
         </button>
       </:actions>
-      <:body :if={@game_mode_form[:game_mode].value == "jeopardy"}>
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-          <div>
-            <p class="text-xs font-black uppercase tracking-[0.2em] text-primary">
-              Jeopardy deck
-            </p>
-            <p class="mt-1 text-sm text-base-content/60">
-              Select a published board before choosing Jeopardy.
-            </p>
-          </div>
-          <.form
-            for={@game_deck_form}
-            id="game-deck-form"
-            phx-change="select_deck"
-            class="w-full sm:max-w-md"
-          >
-            <.input
-              field={@game_deck_form[:deck_id]}
-              type="select"
-              options={@deck_options}
-              aria-label="Jeopardy deck"
-            />
-          </.form>
-        </div>
-      </:body>
       <:body :if={@party.game_started || @party.game_armed}>
         <div class="flex flex-wrap items-center justify-between gap-3">
           <p class="text-sm font-semibold text-base-content/65">
@@ -247,7 +229,10 @@ defmodule JeopartyWeb.PartyLive.PartyComponents do
               {item.position}
             </span>
             <span class="min-w-0 flex-1 truncate font-bold">
-              {Parties.game_mode_label(item.mode)}
+              {Parties.game_mode_label(item.mode)}<span
+                :if={item.deck_name}
+                class="font-normal text-base-content/60"
+              > · {item.deck_name}</span>
             </span>
             <button
               id={"remove-queued-game-#{item.index}"}
@@ -275,7 +260,8 @@ defmodule JeopartyWeb.PartyLive.PartyComponents do
     """
   end
 
-  attr :winners, :any, required: true
+  attr :members, :any, required: true
+  attr :member_count, :integer, required: true
   attr :class, :any, default: nil
 
   def leaderboard_card(assigns) do
@@ -288,63 +274,11 @@ defmodule JeopartyWeb.PartyLive.PartyComponents do
       ]}
     >
       <div class="card-body p-4 sm:p-8">
-        <div class="mb-5">
-          <h2 class="text-xl font-bold">Leaderboard</h2>
-          <p class="text-sm text-base-content/55">Players ranked by rounds won.</p>
-        </div>
-        <div id="round-winners" phx-update="stream" class="flex flex-col gap-3">
-          <div
-            id="round-winners-empty"
-            class="hidden only:block rounded-xl border border-dashed border-base-300 p-6 text-center text-base-content/50"
-          >
-            No completed rounds yet.
+        <div class="mb-5 flex items-start justify-between gap-3">
+          <div>
+            <h2 class="text-xl font-bold">Leaderboard</h2>
+            <p class="text-sm text-base-content/55">Ranked by rounds won, then clicks.</p>
           </div>
-          <div
-            :for={{id, winner} <- @winners}
-            id={id}
-            class="flex min-w-0 items-center gap-3 rounded-xl border border-warning/20 bg-base-100 p-3"
-          >
-            <div class="grid size-9 shrink-0 place-items-center rounded-full bg-warning/15 font-mono font-bold text-warning">
-              {winner.rank}
-            </div>
-            <img
-              src={Avatar.path(winner.avatar)}
-              alt={winner.username}
-              class="size-10 rounded-full object-cover"
-            />
-            <div class="min-w-0 flex-1 overflow-hidden">
-              <p class="truncate font-semibold">{winner.username}</p>
-              <p class="text-xs text-base-content/55">{winner.score} points from won rounds</p>
-            </div>
-            <div class="text-right">
-              <p class="font-mono text-xl font-black text-warning">{winner.wins}</p>
-              <p class="text-[0.65rem] font-bold uppercase tracking-wider text-base-content/50">
-                wins
-              </p>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
-    """
-  end
-
-  attr :members, :any, required: true
-  attr :member_count, :integer, required: true
-  attr :class, :any, default: nil
-
-  def lobby_members_card(assigns) do
-    ~H"""
-    <section
-      id="lobby-members-card"
-      class={[
-        "card min-w-0 overflow-hidden border border-base-300 bg-base-100 shadow-sm",
-        @class
-      ]}
-    >
-      <div class="card-body p-4 sm:p-8">
-        <div class="mb-5 flex items-center justify-between gap-3">
-          <h2 class="text-xl font-bold">Lobby members</h2>
           <span id="lobby-member-count" class="text-sm text-base-content/55">{@member_count}</span>
         </div>
         <div id="lobby-members" phx-update="stream" class="flex flex-col gap-3">
@@ -357,14 +291,28 @@ defmodule JeopartyWeb.PartyLive.PartyComponents do
           <div
             :for={{id, member} <- @members}
             id={id}
-            class="flex min-w-0 items-center gap-3 rounded-xl border border-base-300 bg-base-100 p-3"
+            class="flex min-w-0 items-center gap-3 rounded-xl border border-warning/20 bg-base-100 p-3"
           >
+            <div class="grid size-9 shrink-0 place-items-center rounded-full bg-warning/15 font-mono font-bold text-warning">
+              {member.rank}
+            </div>
             <img
               src={Avatar.path(member.user.avatar)}
               alt=""
               class="size-10 shrink-0 rounded-full object-cover"
             />
-            <p class="truncate font-semibold">{member.username}</p>
+            <div class="min-w-0 flex-1">
+              <p class="truncate font-semibold">{member.username}</p>
+              <p id={"member-clicks-#{member.id}"} class="text-xs text-base-content/55">
+                {member.clicks} clicks
+              </p>
+            </div>
+            <div class="text-right">
+              <p class="font-mono text-xl font-black text-warning">{member.score}</p>
+              <p class="text-[0.65rem] font-bold uppercase tracking-wider text-base-content/50">
+                wins
+              </p>
+            </div>
           </div>
         </div>
       </div>
@@ -394,7 +342,7 @@ defmodule JeopartyWeb.PartyLive.PartyComponents do
             id="category-proposals-empty"
             class="hidden only:block rounded-xl border border-dashed border-base-300 p-6 text-center text-base-content/50"
           >
-            No categories proposed yet.
+            No unused category proposals.
           </div>
           <div
             :for={{id, proposal} <- @proposals}
@@ -505,7 +453,11 @@ defmodule JeopartyWeb.PartyLive.PartyComponents do
   defp active_game_title(%{game_armed: true, game_mode: mode}),
     do: Parties.game_mode_label(mode)
 
-  defp active_game_title(%{game_queue: [mode | _]}), do: Parties.game_mode_label(mode)
+  defp active_game_title(%{game_queue: [entry | _]}) do
+    {mode, _deck_id} = Parties.queued_game(entry)
+    Parties.game_mode_label(mode)
+  end
+
   defp active_game_title(_party), do: "No game queued"
 
   defp active_game_subtitle(%{game_started: true, round_number: round_number}),

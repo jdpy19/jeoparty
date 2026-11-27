@@ -40,15 +40,44 @@ defmodule Jeoparty.Games do
   def select_deck(%Party{} = party, host_user_id, deck_id) do
     with true <- party.host_id == host_user_id,
          %Deck{} = deck <- published_deck_for_host(deck_id, host_user_id),
-         {:ok, updated_party} <-
-           party
-           |> Ecto.Changeset.change(game_deck_id: deck.id)
-           |> Repo.update() do
+         {:ok, updated_party} <- select_lobby_deck(party, deck) do
+      Jeoparty.Parties.broadcast(updated_party, :changed)
       {:ok, Repo.preload(updated_party, :game_deck)}
     else
       false -> {:error, :not_host}
       nil -> {:error, :deck_not_found}
       error -> error
+    end
+  end
+
+  defp select_lobby_deck(party, deck) do
+    query =
+      from(p in Party,
+        where:
+          p.id == ^party.id and p.host_id == ^party.host_id and is_nil(p.closed_at) and
+            not p.game_started and not p.game_armed,
+        update: [set: [game_deck_id: ^deck.id, updated_at: ^DateTime.utc_now(:second)]],
+        select: p
+      )
+
+    case Repo.update_all(query, []) do
+      {1, [updated_party]} -> {:ok, updated_party}
+      _ -> {:error, :round_in_progress}
+    end
+  end
+
+  def current_session(%Party{game_deck_id: nil}), do: nil
+
+  def current_session(%Party{} = party) do
+    from(s in Session,
+      where:
+        s.party_id == ^party.id and s.deck_id == ^party.game_deck_id and
+          s.round_number == ^party.round_number
+    )
+    |> Repo.one()
+    |> case do
+      nil -> nil
+      session -> preload_session(session)
     end
   end
 
@@ -333,21 +362,19 @@ defmodule Jeoparty.Games do
 
   def begin_final_jeopardy(%Party{} = party, host_user_id) do
     with true <- party.host_id == host_user_id,
-         {:ok, session} <- ensure_session(party) do
-      if board_complete?(session) do
-        session
-        |> Ecto.Changeset.change(
-          status: "active",
-          phase: "final_jeopardy",
-          current_question_id: nil
-        )
-        |> Repo.update()
-        |> broadcast_game_change(party)
-      else
-        {:error, :board_incomplete}
-      end
+         true <- party.game_started && party.game_mode == "jeopardy",
+         {:ok, %{phase: "board"} = session} <- ensure_session(party) do
+      session
+      |> Ecto.Changeset.change(
+        status: "active",
+        phase: "final_jeopardy",
+        current_question_id: nil
+      )
+      |> Repo.update()
+      |> broadcast_game_change(party)
     else
-      false -> {:error, :not_host}
+      false -> {:error, :not_available}
+      {:ok, _session} -> {:error, :not_available}
       error -> error
     end
   end
@@ -369,24 +396,68 @@ defmodule Jeoparty.Games do
     |> Repo.all()
   end
 
+  def reveal_final_results(%Party{} = party, host_user_id) do
+    party = Repo.get!(Party, party.id)
+
+    with true <-
+           party.host_id == host_user_id and party.game_started and party.game_mode == "jeopardy",
+         {:ok, %{phase: "final_jeopardy"} = session} <- ensure_session(party),
+         true <- final_results_ready?(party, session) do
+      session
+      |> Session.changeset(%{phase: "final_results"})
+      |> Repo.update()
+      |> broadcast_game_change(party)
+    else
+      _ -> {:error, :not_available}
+    end
+  end
+
+  def final_results_ready?(party, session) do
+    final_responses_ready?(Jeoparty.Parties.list_members(party), final_responses(session))
+  end
+
+  def reveal_final_winner(%Party{} = party, host_user_id) do
+    party = Repo.get!(Party, party.id)
+
+    with true <-
+           party.host_id == host_user_id and party.game_started and party.game_mode == "jeopardy",
+         {:ok, %{phase: "final_results"} = session} <- ensure_session(party) do
+      session
+      |> Session.changeset(%{phase: "final_winner"})
+      |> Repo.update()
+      |> broadcast_game_change(party)
+    else
+      _ -> {:error, :not_available}
+    end
+  end
+
+  def final_responses_ready?(members, responses) do
+    members != [] and
+      Enum.all?(members, fn member ->
+        Enum.any?(
+          responses,
+          &(&1.member_id == member.id and &1.result in ["correct", "incorrect"])
+        )
+      end) and Enum.all?(responses, &(&1.result != "pending"))
+  end
+
   def submit_final_response(%Party{} = party, user_id, attrs) do
-    with true <- party.game_mode == "jeopardy",
+    party = Repo.get!(Party, party.id)
+
+    with true <- party.game_mode == "jeopardy" && party.game_started,
          %Member{} = member <- active_member(party.id, user_id),
          {:ok, session} <- ensure_session(party),
          true <- session.phase == "final_jeopardy",
          {wager, ""} <- Integer.parse(Map.get(attrs, "wager", "")),
          true <- wager >= 0 and wager <= max(session_score(session.id, member.id), 0),
          answer when is_binary(answer) <- Map.get(attrs, "answer", ""),
-         true <- String.trim(answer) != "" do
+         true <- String.trim(answer) != "" and String.length(answer) <= 500 do
       %FinalResponse{session_id: session.id, member_id: member.id}
       |> FinalResponse.changeset(%{
         "wager" => wager,
         "answer" => String.trim(answer)
       })
-      |> Repo.insert(
-        on_conflict: [set: [wager: wager, answer: String.trim(answer), result: "pending"]],
-        conflict_target: [:session_id, :member_id]
-      )
+      |> Repo.insert()
       |> broadcast_game_change(party)
     else
       false -> {:error, :not_available}
@@ -445,12 +516,13 @@ defmodule Jeoparty.Games do
       left_join: e in ScoreEvent,
       on: e.member_id == m.id and e.session_id == ^session_id,
       where: m.party_id == ^party_id and is_nil(m.left_at),
-      group_by: [m.id, m.username, u.avatar],
+      group_by: [m.id, m.username, u.avatar, u.signature],
       order_by: [desc: coalesce(sum(e.amount), 0), asc: m.username],
       select: %{
         id: m.id,
         username: m.username,
         avatar: u.avatar,
+        signature: u.signature,
         score: coalesce(sum(e.amount), 0),
         rank:
           fragment(
@@ -490,8 +562,7 @@ defmodule Jeoparty.Games do
         do: session.daily_double_wager || question.point_value * 2,
         else: question.point_value
 
-    score_value = if daily_double? and result == "correct", do: value * 2, else: value
-    amount = attempt_score(result, score_value, attempt.buzz_round)
+    amount = attempt_score(result, value, attempt.buzz_round)
 
     Repo.transaction(fn ->
       attempt
@@ -512,7 +583,7 @@ defmodule Jeoparty.Games do
           "daily_double" => daily_double?,
           "point_value" => question.point_value,
           "wager" => if(daily_double?, do: value, else: nil),
-          "payout_multiplier" => if(daily_double? and result == "correct", do: 2, else: 1),
+          "payout_multiplier" => 1,
           "penalty_applied" => result == "incorrect" and attempt.buzz_round == 1
         }
       })
@@ -667,6 +738,24 @@ defmodule Jeoparty.Games do
     %Deck{host_id: user.id}
     |> Deck.changeset(attrs)
     |> Repo.insert()
+  end
+
+  def create_published_deck(%Scope{} = scope, attrs) do
+    Repo.transaction(fn ->
+      with {:ok, deck} <-
+             create_deck(
+               scope,
+               Map.take(attrs, ["name", "description", "final_prompt", "final_response"])
+             ),
+           {:ok, deck} <- save_deck_grid(deck, attrs),
+           {:ok, deck} <- publish_deck(deck) do
+        deck
+      else
+        {:error, reason} -> Repo.rollback(reason)
+      end
+    end)
+  rescue
+    Ecto.InvalidChangesetError -> {:error, :invalid_deck}
   end
 
   def get_deck!(%Scope{user: user}, id), do: get_deck!(user.id, id)

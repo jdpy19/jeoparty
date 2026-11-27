@@ -125,6 +125,7 @@ defmodule JeopartyWeb.PartyLive.GameComponents do
   attr :first_click, :any, default: nil
   attr :latest_round, :any, required: true
   attr :go_timer, :any, default: nil
+  attr :display_only, :boolean, default: false
 
   def round_status(assigns) do
     ~H"""
@@ -138,7 +139,10 @@ defmodule JeopartyWeb.PartyLive.GameComponents do
           <h2 class="mt-3 text-4xl font-black tracking-tight sm:text-6xl">
             {Parties.game_mode_label(@party.game_mode)}
           </h2>
-          <%= if delayed_start?(@party) do %>
+          <p :if={@display_only} class="mt-4 text-xl font-semibold text-base-content/70">
+            Waiting for the host to start…
+          </p>
+          <%= if not @display_only && delayed_start?(@party) do %>
             <p class="mt-3 text-base-content/60">
               Press the button and the round will begin after a random delay.
               Player buttons appear during the countdown; early clicks are penalized.
@@ -152,7 +156,8 @@ defmodule JeopartyWeb.PartyLive.GameComponents do
             >
               Get ready, get set...
             </button>
-          <% else %>
+          <% end %>
+          <%= if not @display_only && not delayed_start?(@party) do %>
             <p class="mt-3 text-base-content/60">Players are in position. Start when you’re ready.</p>
             <button
               id="host-deadman-go-button"
@@ -385,6 +390,13 @@ defmodule JeopartyWeb.PartyLive.GameComponents do
               {result.clicks}<span class="text-base-content/35">/{@party.click_race_target}</span>
             </span>
           </div>
+          <p
+            :if={result.finished}
+            id={"#{id}-placement"}
+            class="mt-2 rounded-lg bg-warning/15 px-3 py-2 text-sm font-black text-warning"
+          >
+            {JeopartyWeb.PartyLive.GameResults.placement(result.rank)}
+          </p>
           <div
             class="relative mt-3 h-10"
             role="progressbar"
@@ -511,6 +523,7 @@ defmodule JeopartyWeb.PartyLive.GameComponents do
   attr :gamepad_inputs, :any, required: true
   attr :battle_state, :map, default: %{}
   attr :show_dragon_control, :boolean, default: true
+  attr :show_end_round, :boolean, default: true
   attr :rest, :global, default: %{}
 
   def host_controls(assigns) do
@@ -525,6 +538,7 @@ defmodule JeopartyWeb.PartyLive.GameComponents do
         go_timer={@go_timer}
         battle_state={@battle_state}
         show_dragon_control={@show_dragon_control}
+        show_end_round={@show_end_round}
       />
       <.host_restart_control party={@party} />
       <.test_input_monitor party={@party} gamepad_inputs={@gamepad_inputs} />
@@ -536,6 +550,7 @@ defmodule JeopartyWeb.PartyLive.GameComponents do
   attr :go_timer, :any, default: nil
   attr :battle_state, :map, required: true
   attr :show_dragon_control, :boolean, required: true
+  attr :show_end_round, :boolean, required: true
 
   defp host_round_controls(assigns) do
     ~H"""
@@ -545,6 +560,7 @@ defmodule JeopartyWeb.PartyLive.GameComponents do
         party={@party}
         battle_state={@battle_state}
         show_dragon_control={@show_dragon_control}
+        show_end_round={@show_end_round}
       />
     </div>
     """
@@ -580,11 +596,12 @@ defmodule JeopartyWeb.PartyLive.GameComponents do
   attr :party, :any, required: true
   attr :battle_state, :map, required: true
   attr :show_dragon_control, :boolean, required: true
+  attr :show_end_round, :boolean, required: true
 
   defp host_round_actions(assigns) do
     ~H"""
     <button
-      :if={@party.game_started}
+      :if={@party.game_started && @show_end_round}
       id="host-end-round-button"
       type="button"
       class="btn btn-ghost btn-sm"
@@ -638,7 +655,7 @@ defmodule JeopartyWeb.PartyLive.GameComponents do
   attr :party, :any, required: true
   attr :gamepad_inputs, :any, required: true
 
-  defp test_input_monitor(assigns) do
+  def test_input_monitor(assigns) do
     ~H"""
     <div
       :if={@party.game_mode == "test_mode"}

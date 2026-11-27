@@ -5,7 +5,89 @@ defmodule JeopartyWeb.PartyLive.ShowTest do
   import Phoenix.LiveViewTest
 
   alias Jeoparty.Accounts.Scope
+  alias Jeoparty.Games.Deck
   alias Jeoparty.Parties
+  alias Jeoparty.Parties.Round
+  alias Jeoparty.Repo
+
+  test "each queued jeopardy game keeps its selected deck without changing the active game", %{
+    conn: conn
+  } do
+    host = user_fixture()
+    {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Quiz night"})
+    first = Repo.insert!(%Deck{name: "First board", host_id: host.id, status: "published"})
+    second = Repo.insert!(%Deck{name: "Second board", host_id: host.id, status: "published"})
+    {:ok, view, _} = conn |> log_in_user(host) |> live(~p"/party/#{party.code}")
+
+    view
+    |> form("#queue-game-form")
+    |> render_change(game: %{game_mode: "jeopardy", deck_id: to_string(first.id)})
+
+    assert is_nil(Parties.get_party_by_code(party.code).game_deck_id)
+    Parties.broadcast(party, :changed)
+
+    assert has_element?(
+             view,
+             "#queue-game-form select[name='game[deck_id]'] option[value='#{first.id}'][selected]"
+           )
+
+    view
+    |> form("#queue-game-form", game: %{game_mode: "jeopardy", deck_id: first.id})
+    |> render_submit()
+
+    view
+    |> form("#queue-game-form", game: %{game_mode: "jeopardy", deck_id: second.id})
+    |> render_submit()
+
+    assert has_element?(view, "#game-queue", "First board")
+    assert has_element?(view, "#game-queue", "Second board")
+    assert is_nil(Parties.get_party_by_code(party.code).game_deck_id)
+
+    view |> element("#prepare-next-game-button") |> render_click()
+    prepared = Parties.get_party_by_code(party.code)
+    assert prepared.game_deck_id == first.id
+    assert prepared.game_armed
+    assert {:ok, skipped} = Parties.skip_to_next_game(prepared, host.id)
+    assert skipped.game_deck_id == second.id
+  end
+
+  test "leaderboard includes all players ordered by rounds won", %{conn: conn} do
+    host = user_fixture()
+    player_one = user_fixture()
+    player_two = user_fixture()
+    {:ok, party} = Parties.create_party(Scope.for_user(host), %{"name" => "Quiz night"})
+    {:ok, first} = Parties.join_party(Scope.for_user(player_one), party.code, "Alice")
+    {:ok, second} = Parties.join_party(Scope.for_user(player_two), party.code, "Zoe")
+
+    {:ok, view, _} = conn |> log_in_user(host) |> live(~p"/party/#{party.code}")
+    assert has_element?(view, "#lobby-members #members-#{first.id} + #members-#{second.id}")
+    assert has_element?(view, "#member-clicks-#{first.id}", "0 clicks")
+    assert {:ok, _} = Parties.increment_lobby_click(party, player_two.id)
+    Parties.broadcast(party, :changed)
+    assert has_element?(view, "#lobby-members #members-#{second.id} + #members-#{first.id}")
+    assert {:ok, _} = Parties.increment_lobby_click(party, player_one.id)
+    assert {:ok, _} = Parties.increment_lobby_click(party, player_one.id)
+    Parties.broadcast(party, :changed)
+    assert has_element?(view, "#member-clicks-#{first.id}", "2 clicks")
+    assert has_element?(view, "#lobby-members #members-#{first.id} + #members-#{second.id}")
+
+    now = DateTime.utc_now()
+
+    Repo.insert!(%Round{
+      party_id: party.id,
+      round_number: 1,
+      game_mode: "click_race",
+      started_at: now,
+      ended_at: now,
+      winner_member_id: second.id
+    })
+
+    Parties.broadcast(party, :changed)
+
+    assert has_element?(view, "#lobby-members #members-#{second.id} + #members-#{first.id}")
+    assert has_element?(view, "#members-#{second.id}", "1")
+    assert has_element?(view, "#members-#{first.id}", "0")
+  end
 
   test "lobby members update as players join and leave", %{conn: conn} do
     host = user_fixture()
@@ -47,13 +129,13 @@ defmodule JeopartyWeb.PartyLive.ShowTest do
              "#leaderboard-card[class*='lg:col-start-2'][class*='lg:row-start-3']"
            )
 
-    refute has_element?(view, "#game-deck-form")
+    refute has_element?(view, "#queue-game-form select[name='game[deck_id]']")
 
     view
     |> form("#queue-game-form")
     |> render_change(game: %{game_mode: "jeopardy"})
 
-    assert has_element?(view, "#game-deck-form")
+    assert has_element?(view, "#queue-game-form select[name='game[deck_id]']")
 
     view
     |> form("#queue-game-form", game: %{game_mode: "click_race"})

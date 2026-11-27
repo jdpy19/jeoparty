@@ -2,6 +2,12 @@ import Config
 
 config :jeoparty, :public_url, System.get_env("PUBLIC_URL")
 
+if config_env() != :test do
+  config :jeoparty, Jeoparty.Games.DeckGenerator,
+    api_key: System.get_env("OPENAI_API_KEY"),
+    model: System.get_env("OPENAI_MODEL", "gpt-5-mini")
+end
+
 # config/runtime.exs is executed for all environments, including
 # during releases. It is executed after compilation and before the
 # system starts, so it is typically used to load production configuration

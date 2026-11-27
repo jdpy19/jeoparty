@@ -8,6 +8,10 @@ To start your Phoenix server:
 
 Now you can visit [`localhost:4000`](http://localhost:4000) from your browser.
 
+To enable deck generation from proposed categories, set `OPENAI_API_KEY` in `.env`
+and optionally choose the Responses API model with `OPENAI_MODEL` (defaults to
+`gpt-5-mini`). Restart Phoenix after changing these variables.
+
 Ready to run in production? Please [check our deployment guides](https://phoenix.hexdocs.pm/deployment.html).
 
 ## Learn more

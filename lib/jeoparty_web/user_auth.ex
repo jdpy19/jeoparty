@@ -244,7 +244,11 @@ defmodule JeopartyWeb.UserAuth do
 
   def on_mount(:require_authenticated, params, session, socket) do
     socket = mount_current_scope(socket, session)
-    query = party_query(params)
+
+    query =
+      if socket.view == JeopartyWeb.PartyLive.TV or socket.assigns[:live_action] == :remote,
+        do: %{},
+        else: party_query(params)
 
     case socket.assigns.current_scope do
       nil ->
@@ -304,13 +308,19 @@ defmodule JeopartyWeb.UserAuth do
     if conn.assigns.current_scope && conn.assigns.current_scope.user do
       conn
     else
+      query = login_party_query(conn)
+
       conn
       |> put_flash(:error, "You must log in to access this page.")
       |> maybe_store_return_to()
-      |> redirect(to: ~p"/users/log-in?#{party_query(conn.params)}")
+      |> redirect(to: ~p"/users/log-in?#{query}")
       |> halt()
     end
   end
+
+  defp login_party_query(%{path_info: ["party", _, "tv"]}), do: %{}
+  defp login_party_query(%{path_info: ["party", _, "game", "remote"]}), do: %{}
+  defp login_party_query(conn), do: party_query(conn.params)
 
   defp maybe_store_return_to(%{method: "GET"} = conn) do
     put_session(conn, :user_return_to, current_path(conn))

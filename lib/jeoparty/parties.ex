@@ -216,12 +216,57 @@ defmodule Jeoparty.Parties do
 
   def list_category_proposals(%Party{id: party_id}) do
     from(p in CategoryProposal,
-      where: p.party_id == ^party_id,
+      as: :proposal,
+      where: p.party_id == ^party_id and is_nil(p.consumed_at),
+      where:
+        not exists(
+          from(used in CategoryProposal,
+            where:
+              used.party_id == parent_as(:proposal).party_id and not is_nil(used.consumed_at) and
+                fragment(
+                  "lower(btrim(?)) = lower(btrim(?))",
+                  used.category,
+                  parent_as(:proposal).category
+                )
+          )
+        ),
       order_by: [desc: p.id],
       preload: [:member]
     )
     |> Repo.all()
   end
+
+  def list_consumed_category_names(%Party{id: party_id}) do
+    from(p in CategoryProposal,
+      where: p.party_id == ^party_id and not is_nil(p.consumed_at),
+      distinct: true,
+      select: p.category
+    )
+    |> Repo.all()
+  end
+
+  def consume_category_proposals(
+        %Scope{user: %{id: host_id}},
+        %Party{host_id: host_id} = party,
+        ids,
+        %Jeoparty.Games.Deck{host_id: host_id, id: deck_id}
+      ) do
+    Repo.transaction(fn ->
+      query =
+        from(p in CategoryProposal,
+          where: p.party_id == ^party.id and p.id in ^ids and is_nil(p.consumed_at)
+        )
+
+      {count, _} =
+        Repo.update_all(query,
+          set: [consumed_at: DateTime.utc_now(:second), consumed_deck_id: deck_id]
+        )
+
+      if count == length(ids), do: :ok, else: Repo.rollback(:proposals_changed)
+    end)
+  end
+
+  def consume_category_proposals(_, _, _, _), do: {:error, :not_host}
 
   def propose_category(%Scope{user: user}, %Party{id: party_id}, attrs) do
     party = Repo.get(Party, party_id)
@@ -231,6 +276,7 @@ defmodule Jeoparty.Parties do
          member do
       case %CategoryProposal{party_id: party.id, member_id: member.id}
            |> CategoryProposal.changeset(attrs)
+           |> validate_unused_category(party.id)
            |> Repo.insert() do
         {:ok, proposal} ->
           broadcast(party, :changed)
@@ -243,6 +289,30 @@ defmodule Jeoparty.Parties do
       {:error, :not_available}
     end
   end
+
+  defp validate_unused_category(%Ecto.Changeset{valid?: true} = changeset, party_id) do
+    category = Ecto.Changeset.get_field(changeset, :category)
+
+    used? =
+      Repo.exists?(
+        from(p in CategoryProposal,
+          where:
+            p.party_id == ^party_id and not is_nil(p.consumed_at) and
+              fragment("lower(btrim(?)) = lower(btrim(?))", p.category, ^category)
+        )
+      )
+
+    if used?,
+      do:
+        Ecto.Changeset.add_error(
+          changeset,
+          :category,
+          "has already been used in a deck for this party"
+        ),
+      else: changeset
+  end
+
+  defp validate_unused_category(changeset, _party_id), do: changeset
 
   def list_members(%Party{id: id}), do: list_members(id)
 
@@ -390,6 +460,29 @@ defmodule Jeoparty.Parties do
     end)
   end
 
+  def click_race_finishers(%Party{} = party) do
+    clicks =
+      from(c in Click,
+        where: c.party_id == ^party.id and c.round_number == ^party.round_number,
+        order_by: [asc: c.clicked_at, asc: c.id],
+        select: {c.member_id, c.false_start}
+      )
+      |> Repo.all()
+
+    {_totals, finishers} =
+      Enum.reduce(clicks, {%{}, []}, fn {member_id, false_start}, {totals, finishers} ->
+        change = if false_start, do: -@click_race_false_start_penalty, else: 1
+        total = Map.get(totals, member_id, 0) + change
+
+        finishers =
+          if total == party.click_race_target, do: [member_id | finishers], else: finishers
+
+        {Map.put(totals, member_id, total), finishers}
+      end)
+
+    Enum.reverse(finishers)
+  end
+
   def member_for_user(%Party{id: party_id}, user_id), do: member_for_user(party_id, user_id)
 
   def member_for_user(party_id, user_id) do
@@ -474,7 +567,7 @@ defmodule Jeoparty.Parties do
     end
   end
 
-  def enqueue_game(%Party{} = party, host_user_id, game_mode) do
+  def enqueue_game(%Party{} = party, host_user_id, game_mode, deck_id \\ nil) do
     cond do
       not host?(party, host_user_id) ->
         {:error, :not_host}
@@ -483,12 +576,35 @@ defmodule Jeoparty.Parties do
         {:error, :invalid_game_mode}
 
       true ->
-        party
-        |> Ecto.Changeset.change(game_queue: party.game_queue ++ [game_mode])
-        |> Repo.update()
-        |> broadcast_result()
+        with {:ok, entry} <- queue_entry(game_mode, deck_id, host_user_id) do
+          party
+          |> Ecto.Changeset.change(game_queue: party.game_queue ++ [entry])
+          |> Repo.update()
+          |> broadcast_result()
+        end
     end
   end
+
+  defp queue_entry("jeopardy", deck_id, host_id) do
+    with {id, ""} <- Integer.parse(to_string(deck_id || "")),
+         %Jeoparty.Games.Deck{} <-
+           Repo.get_by(Jeoparty.Games.Deck, id: id, host_id: host_id, status: "published") do
+      {:ok, "jeopardy:#{id}"}
+    else
+      _ -> {:error, :deck_not_found}
+    end
+  end
+
+  defp queue_entry(mode, _deck_id, _host_id), do: {:ok, mode}
+
+  def queued_game("jeopardy:" <> id) do
+    case Integer.parse(id) do
+      {deck_id, ""} when deck_id > 0 -> {"jeopardy", deck_id}
+      _ -> {"jeopardy", nil}
+    end
+  end
+
+  def queued_game(mode), do: {mode, nil}
 
   def remove_queued_game(%Party{} = party, host_user_id, index) do
     if host?(party, host_user_id) and index >= 0 and index < length(party.game_queue) do
@@ -532,12 +648,16 @@ defmodule Jeoparty.Parties do
 
   def prepare_next_game(%Party{} = party, host_user_id) do
     case party.game_queue do
-      [game_mode | remaining] ->
+      [entry | remaining] ->
+        {game_mode, deck_id} = queued_game(entry)
+        queued_party = queued_game_party(party, game_mode, deck_id)
+
         if host?(party, host_user_id) and not party.game_started and not party.game_armed and
-             game_ready?(party, game_mode) do
+             game_ready?(queued_party, game_mode) do
           party
           |> Ecto.Changeset.change(
             game_mode: game_mode,
+            game_deck_id: queued_party.game_deck_id,
             game_queue: remaining,
             game_armed: true,
             started_at: nil,
@@ -600,12 +720,16 @@ defmodule Jeoparty.Parties do
     end)
   end
 
-  defp prepare_next_game(party, game_mode, remaining) do
-    if (party.game_started or party.game_armed) and game_ready?(party, game_mode) do
+  defp prepare_next_game(party, entry, remaining) do
+    {game_mode, deck_id} = queued_game(entry)
+    queued_party = queued_game_party(party, game_mode, deck_id)
+
+    if (party.game_started or party.game_armed) and game_ready?(queued_party, game_mode) do
       party
       |> cancel_current_game!()
       |> Ecto.Changeset.change(
         game_mode: game_mode,
+        game_deck_id: queued_party.game_deck_id,
         game_queue: remaining,
         game_armed: true,
         started_at: nil,
@@ -650,7 +774,17 @@ defmodule Jeoparty.Parties do
   end
 
   defp game_ready?(%Party{game_deck_id: nil}, "jeopardy"), do: false
+
+  defp game_ready?(%Party{game_deck_id: id, host_id: host_id}, "jeopardy"),
+    do:
+      not is_nil(Repo.get_by(Jeoparty.Games.Deck, id: id, host_id: host_id, status: "published"))
+
   defp game_ready?(_party, _game_mode), do: true
+
+  defp queued_game_party(party, "jeopardy", deck_id) when not is_nil(deck_id),
+    do: %{party | game_deck_id: deck_id}
+
+  defp queued_game_party(party, _game_mode, _deck_id), do: party
 
   defp battle_state_for_new_round(party, "recently_knighted"),
     do: RecentlyKnighted.new_state(list_members(party), party.round_number + 1, party.id)
@@ -857,7 +991,18 @@ defmodule Jeoparty.Parties do
     end
   end
 
+  defp round_winner(%Party{game_mode: "click_race"} = party) do
+    case click_race_finishers(party) do
+      [member_id | _] -> Repo.get(Member, member_id)
+      [] -> round_click_leader(party)
+    end
+  end
+
   defp round_winner(%Party{} = party) do
+    round_click_leader(party)
+  end
+
+  defp round_click_leader(party) do
     from(m in Member,
       where: m.party_id == ^party.id and m.round_clicks > 0,
       order_by: [desc: m.round_clicks, asc: m.inserted_at],
@@ -1254,13 +1399,13 @@ defmodule Jeoparty.Parties do
         AND m.left_at IS NULL AND p.closed_at IS NULL
         AND p.game_started = true AND p.game_armed = false
         AND (
-          p.game_mode = 'click_race' OR
-          NOT EXISTS (
+          (p.game_mode = 'click_race' AND m.round_clicks < p.click_race_target) OR
+          (p.game_mode <> 'click_race' AND NOT EXISTS (
             SELECT 1 FROM party_clicks AS prior_click
             WHERE prior_click.member_id = m.id
               AND prior_click.round_number = p.round_number
               AND prior_click.false_start = false
-          )
+          ))
         )
       LIMIT 1
     ), inserted AS (
@@ -1279,16 +1424,7 @@ defmodule Jeoparty.Parties do
 
     case Repo.query(query, [party_id, user_id, now, party.round_number]) do
       {:ok, %{num_rows: 1, rows: [[member_id, clicks, round_clicks]]}} ->
-        cond do
-          party.game_mode == "click_race" and round_clicks >= party.click_race_target ->
-            finalize_round(party)
-
-          party.game_mode == "click_race" ->
-            BroadcastCoalescer.request(party.id)
-
-          true ->
-            broadcast(party, :changed)
-        end
+        notify_gameplay_click(party, round_clicks)
 
         {:ok, %Member{id: member_id, clicks: clicks, round_clicks: round_clicks}}
 
@@ -1299,6 +1435,12 @@ defmodule Jeoparty.Parties do
         {:error, reason}
     end
   end
+
+  defp notify_gameplay_click(%Party{game_mode: "click_race"} = party, round_clicks)
+       when round_clicks < party.click_race_target,
+       do: BroadcastCoalescer.request(party.id)
+
+  defp notify_gameplay_click(party, _round_clicks), do: broadcast(party, :changed)
 
   def broadcast(%Party{} = party, :knight_changed),
     do: Phoenix.PubSub.broadcast(Jeoparty.PubSub, topic(party), {:knight_changed, party})

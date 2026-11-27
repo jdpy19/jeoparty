@@ -23,12 +23,20 @@ defmodule JeopartyWeb.PartyLive.Settings do
             <h1 class="mt-2 text-3xl font-black tracking-tight sm:text-5xl">Game setup</h1>
           </div>
 
+          <.link
+            id="category-proposals-link"
+            navigate={~p"/party/#{@party.code}/settings/categories"}
+            class="mt-8 flex items-center justify-between gap-4 rounded-xl border border-base-300 bg-base-100 p-4 font-semibold shadow-sm transition hover:border-primary/40 hover:bg-primary/5 sm:p-5"
+          >
+            Proposed categories <.icon name="hero-arrow-right" class="size-5 text-primary" />
+          </.link>
+
           <PartyComponents.party_roster
             members={@streams.members}
             member_count={@member_count}
             host?={true}
             current_user_id={@current_scope.user.id}
-            class="mt-8"
+            class="mt-5"
           />
 
           <PartyComponents.banned_roster

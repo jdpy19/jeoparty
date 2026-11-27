@@ -9,6 +9,7 @@ defmodule JeopartyWeb.PartyLive.ClickRaceComponents do
   attr :party, :map, required: true
   attr :latest_round, :map, required: true
   attr :results, :any, required: true
+  attr :display_only, :boolean, default: false
 
   def host_results(assigns) do
     assigns =
@@ -25,12 +26,22 @@ defmodule JeopartyWeb.PartyLive.ClickRaceComponents do
       results={@results}
       final={@final}
     />
+    <button
+      :if={@party.game_started && not @display_only}
+      id="host-end-round-button"
+      type="button"
+      phx-click="end_round"
+      class="btn btn-primary w-full sm:w-auto"
+    >
+      End round
+    </button>
     """
   end
 
   attr :state, :atom, required: true
   attr :party, :map, required: true
   attr :member, :map, required: true
+  attr :result, :any, default: nil
   attr :gamepad_type, :atom, required: true
   attr :button_class, :string, required: true
 
@@ -49,6 +60,20 @@ defmodule JeopartyWeb.PartyLive.ClickRaceComponents do
   def player(%{state: :holding} = assigns) do
     ~H"""
     <GameComponents.player_holding delayed_start={true} />
+    """
+  end
+
+  def player(%{state: :active, result: %{finished: true}} = assigns) do
+    ~H"""
+    <div id="click-race-placement" class="grid h-full place-items-center px-4 text-center">
+      <div class="w-full rounded-3xl border-2 border-warning/40 bg-warning/15 p-8 shadow-xl">
+        <p class="text-sm font-black uppercase tracking-[0.2em] text-warning">
+          {JeopartyWeb.PartyLive.GameResults.placement(@result.rank)}
+        </p>
+        <p class="mt-3 text-3xl font-black">You finished!</p>
+        <p class="mt-3 text-sm text-base-content/60">Waiting for the host to end the round.</p>
+      </div>
+    </div>
     """
   end
 

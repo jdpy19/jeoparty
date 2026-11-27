@@ -14,10 +14,17 @@ alias Jeoparty.Accounts.User
 alias Jeoparty.Games.{Category, Deck, Question}
 alias Jeoparty.Repo
 
+host_email = System.get_env("SEED_HOST_EMAIL") || "jacob.ditslear@gmail.com"
+
 host =
-  Repo.get_by(User, email: "jake@ditsbits.com") ||
+  Repo.get_by(User, email: host_email) ||
+    if host_email != "jacob.ditslear@gmail.com",
+      do: raise("No user found for SEED_HOST_EMAIL: #{host_email}")
+
+host =
+  host ||
     Repo.insert!(%User{
-      email: "jake@ditsbits.com",
+      email: host_email,
       username: "Jake",
       avatar: "lion_formal",
       confirmed_at: DateTime.utc_now() |> DateTime.truncate(:second)
@@ -81,7 +88,7 @@ categories = [
    ]}
 ]
 
-seed_deck = fn name, status, host_id, categories ->
+seed_deck = fn name, status, host_id, categories, {final_prompt, final_response} ->
   case Repo.get_by(Deck, name: name, host_id: host_id) do
     %Deck{} = deck ->
       deck
@@ -91,8 +98,8 @@ seed_deck = fn name, status, host_id, categories ->
         Repo.insert!(%Deck{
           name: name,
           description: "A sample six-category Jeopardy board for testing the game flow.",
-          final_prompt: "This word describes a tournament or contest with a series of stages.",
-          final_response: "What is a competition?",
+          final_prompt: final_prompt,
+          final_response: final_response,
           status: status,
           host_id: host_id
         })
@@ -122,5 +129,135 @@ seed_deck = fn name, status, host_id, categories ->
   end
 end
 
-seed_deck.("Sample Jeopardy — Draft", "draft", host.id, categories)
-seed_deck.("Sample Jeopardy — Published", "published", host.id, categories)
+sample_final =
+  {"This word describes a tournament or contest with a series of stages.", "Competition"}
+
+seed_deck.("Sample Jeopardy — Draft", "draft", host.id, categories, sample_final)
+seed_deck.("Sample Jeopardy — Published", "published", host.id, categories, sample_final)
+
+party_trivia = [
+  {"Animals",
+   [
+     {"This tallest land animal has a famously long neck.", "Giraffe"},
+     {"A group of lions is known by this name.", "Pride"},
+     {"This flightless Antarctic bird is an excellent swimmer.", "Penguin"},
+     {"This mammal lays eggs and has a duck-like bill.", "Platypus"},
+     {"This Australian marsupial produces cube-shaped droppings.", "Wombat"},
+     {"This marine animal has three hearts and eight arms.", "Octopus"}
+   ]},
+  {"Around the House",
+   [
+     {"This appliance keeps food cold.", "Refrigerator"},
+     {"This tool drives a nail into wood.", "Hammer"},
+     {"You might use this device to vacuum a carpet.", "Vacuum cleaner"},
+     {"This kitchen tool strains water from cooked pasta.", "Colander"},
+     {"A thermostat controls this in a home.", "Temperature"},
+     {"This unit measures electrical resistance.", "Ohm"}
+   ]},
+  {"Music",
+   [
+     {"A standard piano has this many keys.", "88"},
+     {"This instrument typically has six strings and can be acoustic or electric.", "Guitar"},
+     {"The highest common female singing voice has this name.", "Soprano"},
+     {"This symbol raises a musical note by a semitone.", "Sharp"},
+     {"This composer wrote The Four Seasons.", "Antonio Vivaldi"},
+     {"In music, this Italian word means gradually getting louder.", "Crescendo"}
+   ]},
+  {"Games",
+   [
+     {"This board game features properties named Park Place and Boardwalk.", "Monopoly"},
+     {"In chess, this piece moves in an L shape.", "Knight"},
+     {"This card game asks players to match colors or numbers and shout its name.", "Uno"},
+     {"This game involves drawing pictures for teammates to guess.", "Pictionary"},
+     {"In backgammon, players move this many checkers each.", "15"},
+     {"This chess move simultaneously moves the king and a rook.", "Castling"}
+   ]},
+  {"Colorful Clues",
+   [
+     {"Mixing blue and yellow paint traditionally makes this color.", "Green"},
+     {"A ruby is typically this color.", "Red"},
+     {"This color lies between blue and violet in a rainbow.", "Indigo"},
+     {"The skin of a ripe lemon is usually this color.", "Yellow"},
+     {"This metal gives the Statue of Liberty its green patina.", "Copper"},
+     {"This color is named for a flower and is a pale shade of purple.", "Lavender"}
+   ]},
+  {"Space",
+   [
+     {"This star is at the center of our solar system.", "The Sun"},
+     {"This planet is known as the Red Planet.", "Mars"},
+     {"Earth has this many natural moons.", "One"},
+     {"This planet is famous for its prominent rings.", "Saturn"},
+     {"The first human to walk on the Moon was this astronaut.", "Neil Armstrong"},
+     {"This moon of Saturn has dense clouds and lakes of liquid methane.", "Titan"}
+   ]}
+]
+
+world_tour = [
+  {"Capital Cities",
+   [
+     {"The capital of France.", "Paris"},
+     {"The capital of Japan.", "Tokyo"},
+     {"The capital of Canada.", "Ottawa"},
+     {"The capital of Brazil.", "Brasília"},
+     {"The capital of New Zealand.", "Wellington"},
+     {"The capital of Kenya.", "Nairobi"}
+   ]},
+  {"Landmarks",
+   [
+     {"This Paris tower was built for the 1889 world's fair.", "Eiffel Tower"},
+     {"This ancient amphitheater stands in Rome.", "Colosseum"},
+     {"This long defensive structure stretches across northern China.", "Great Wall of China"},
+     {"This white marble mausoleum stands in Agra, India.", "Taj Mahal"},
+     {"This prehistoric stone circle stands in Wiltshire, England.", "Stonehenge"},
+     {"This Inca citadel sits high in the Andes of Peru.", "Machu Picchu"}
+   ]},
+  {"Rivers & Lakes",
+   [
+     {"This river flows through London.", "Thames"},
+     {"This river flows through Paris.", "Seine"},
+     {"This river flows through the Grand Canyon.", "Colorado River"},
+     {"This African lake shares its name with a British queen.", "Lake Victoria"},
+     {"This river flows through Budapest.", "Danube"},
+     {"This Siberian lake is the deepest freshwater lake in the world.", "Lake Baikal"}
+   ]},
+  {"Flags",
+   [
+     {"This country's flag features a red maple leaf.", "Canada"},
+     {"This country's flag has a red circle on a white background.", "Japan"},
+     {"This country's flag features a cedar tree.", "Lebanon"},
+     {"This European country's flag has a white cross on a red square.", "Switzerland"},
+     {"This country's flag has a dragon on it.", "Bhutan"},
+     {"This national flag is famously not rectangular.", "Nepal"}
+   ]},
+  {"Island Nations",
+   [
+     {"This Caribbean island nation has Havana as its capital.", "Cuba"},
+     {"This country includes the islands of Honshu and Hokkaido.", "Japan"},
+     {"This island nation lies southeast of India.", "Sri Lanka"},
+     {"Reykjavík is the capital of this island nation.", "Iceland"},
+     {"This Mediterranean island nation has Valletta as its capital.", "Malta"},
+     {"Antananarivo is the capital of this large African island nation.", "Madagascar"}
+   ]},
+  {"World Food",
+   [
+     {"This Italian dish is traditionally made with layers of pasta and sauce.", "Lasagna"},
+     {"This Mexican dish is made with a folded or rolled tortilla.", "Taco"},
+     {"This Japanese dish consists of vinegared rice with various toppings or fillings.",
+      "Sushi"},
+     {"This chickpea dip is popular throughout the Middle East.", "Hummus"},
+     {"This Spanish rice dish is traditionally cooked in a wide pan.", "Paella"},
+     {"This Korean dish is made from fermented vegetables, often cabbage.", "Kimchi"}
+   ]}
+]
+
+seed_deck.("Party Trivia — Published", "published", host.id, party_trivia, {
+  "This 1977 spacecraft passed Jupiter and Saturn before becoming the first to enter interstellar space; it carries a golden record.",
+  "Voyager 1"
+})
+
+seed_deck.("World Tour — Published", "published", host.id, world_tour, {
+  "This landlocked South American country has constitutional and administrative capitals at Sucre and La Paz.",
+  "Bolivia"
+})
+
+IO.puts("Sample decks are available to #{host.email}.")

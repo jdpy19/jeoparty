@@ -7,6 +7,7 @@ defmodule JeopartyWeb.PartyLive.Game do
   alias JeopartyWeb.Avatar
 
   alias JeopartyWeb.PartyLive.{
+    GameResults,
     GameScreenComponents,
     Jeopardy,
     Knight
@@ -194,8 +195,12 @@ defmodule JeopartyWeb.PartyLive.Game do
            attempt_id,
            result
          ) do
-      {:ok, session} -> {:noreply, schedule_answer_return(socket, session)}
-      _ -> {:noreply, put_flash(socket, :error, "That attempt is no longer pending.")}
+      {:ok, session} ->
+        broadcast_jeopardy_result(socket.assigns.party, result)
+        {:noreply, schedule_answer_return(socket, session)}
+
+      _ ->
+        {:noreply, put_flash(socket, :error, "That attempt is no longer pending.")}
     end
   end
 
@@ -271,6 +276,27 @@ defmodule JeopartyWeb.PartyLive.Game do
       schedule_delayed_go(socket)
     else
       start_prepared_game(socket)
+    end
+  end
+
+  def handle_event("prepare_remote_game", _params, socket) do
+    party = socket.assigns.party
+    user_id = socket.assigns.current_scope.user.id
+
+    result =
+      cond do
+        party.game_queue != [] -> Parties.prepare_next_game(party, user_id)
+        party.game_mode == "jeopardy" and is_nil(party.game_deck_id) -> {:error, :deck_required}
+        true -> Parties.start_game(party, user_id)
+      end
+
+    case result do
+      {:ok, _party} ->
+        {:noreply, refresh_game(socket)}
+
+      _ ->
+        {:noreply,
+         put_flash(socket, :error, "The game could not be prepared. Check the party settings.")}
     end
   end
 
@@ -402,6 +428,44 @@ defmodule JeopartyWeb.PartyLive.Game do
     end
   end
 
+  def handle_event("reveal_final_results", _params, socket) do
+    case Games.reveal_final_results(socket.assigns.party, socket.assigns.current_scope.user.id) do
+      {:ok, _} ->
+        {:noreply, refresh_game(socket)}
+
+      _ ->
+        {:noreply,
+         put_flash(socket, :error, "All players must submit and have their answers judged first.")}
+    end
+  end
+
+  def handle_event("reveal_final_winner", _params, socket) do
+    case Games.reveal_final_winner(socket.assigns.party, socket.assigns.current_scope.user.id) do
+      {:ok, _} -> {:noreply, refresh_game(socket)}
+      _ -> {:noreply, put_flash(socket, :error, "The final winner is not available yet.")}
+    end
+  end
+
+  def handle_event("submit_final_response", %{"final_response" => params}, socket) do
+    case Games.submit_final_response(
+           socket.assigns.party,
+           socket.assigns.current_scope.user.id,
+           params
+         ) do
+      {:ok, _response} ->
+        {:noreply, refresh_game(socket)}
+
+      _ ->
+        {:noreply,
+         socket
+         |> assign(:final_response_form, to_form(params, as: :final_response))
+         |> assign(
+           :final_response_error,
+           "Enter an answer and a wager between zero and your available score."
+         )}
+    end
+  end
+
   def handle_event(
         "resolve_final_response",
         %{"response-id" => response_id, "result" => result},
@@ -413,15 +477,29 @@ defmodule JeopartyWeb.PartyLive.Game do
            response_id,
            result
          ) do
-      {:ok, _response} -> {:noreply, refresh_game(socket)}
-      _ -> {:noreply, put_flash(socket, :error, "That final response is no longer pending.")}
+      {:ok, _response} ->
+        broadcast_jeopardy_result(socket.assigns.party, result)
+        {:noreply, refresh_game(socket)}
+
+      _ ->
+        {:noreply, put_flash(socket, :error, "That final response is no longer pending.")}
     end
   end
 
   def handle_event("end_round", _params, socket) do
     case Parties.end_round(socket.assigns.party, socket.assigns.current_scope.user.id) do
-      {:ok, _party} -> {:noreply, refresh_game(socket)}
-      _ -> {:noreply, put_flash(socket, :error, "Only the host can end the round.")}
+      {:ok, %{game_mode: "click_race"} = party} when not socket.assigns.host_mobile_mode ->
+        if socket.assigns.host_mobile_mode do
+          {:noreply, refresh_game(socket)}
+        else
+          {:noreply, push_navigate(socket, to: ~p"/party/#{party.code}")}
+        end
+
+      {:ok, _party} ->
+        {:noreply, refresh_game(socket)}
+
+      _ ->
+        {:noreply, put_flash(socket, :error, "Only the host can end the round.")}
     end
   end
 
@@ -531,12 +609,25 @@ defmodule JeopartyWeb.PartyLive.Game do
 
   defp gamepad_input(_params, _gamepad_type), do: :ignore
 
+  defp broadcast_jeopardy_result(party, result) do
+    Phoenix.PubSub.broadcast(
+      Jeoparty.PubSub,
+      Parties.topic(party) <> ":tv",
+      {:jeopardy_result, party.id, result}
+    )
+  end
+
   defp refresh_game(socket) do
     party = Parties.get_party_by_code(socket.assigns.party.code)
     race_started? = race_started?(socket.assigns.party, party)
     user_id = socket.assigns.current_scope.user.id
     members = Parties.list_members(party)
     current_member = Enum.find(members, &(&1.user_id == user_id))
+    click_race_results = GameResults.click_race_results(party, members)
+
+    current_race_result =
+      Enum.find(click_race_results, &(current_member && &1.id == current_member.id))
+
     current_fast_result = Parties.current_fastest_finger_result(party, user_id)
     user = socket.assigns.current_scope.user
     avatar_collection = selected_avatar_collection(socket, user)
@@ -557,6 +648,7 @@ defmodule JeopartyWeb.PartyLive.Game do
     jeopardy_daily_double = Jeopardy.daily_double?(jeopardy_session)
     jeopardy_scores = Jeopardy.scores(party, jeopardy_session)
     final_responses = Jeopardy.final_responses(party, jeopardy_session)
+    final_ready = Games.final_responses_ready?(members, final_responses)
     jeopardy_completed_question_ids = Games.completed_question_ids(jeopardy_session)
     jeopardy_board_complete = Games.board_complete?(jeopardy_session)
 
@@ -575,6 +667,12 @@ defmodule JeopartyWeb.PartyLive.Game do
       |> assign(:host?, Parties.host?(party, user_id))
       |> assign(:members, members)
       |> assign(:current_member, current_member)
+      |> assign(:current_race_result, current_race_result)
+      |> assign_final_player(current_member, jeopardy_scores, final_responses)
+      |> assign_new(:final_response_form, fn ->
+        to_form(%{"wager" => "0", "answer" => ""}, as: :final_response)
+      end)
+      |> assign_new(:final_response_error, fn -> nil end)
       |> assign_new(:editing_identity, fn -> false end)
       |> assign_new(:go_timer, fn -> nil end)
       |> assign_new(:go_deadline_at_ms, fn -> nil end)
@@ -600,6 +698,8 @@ defmodule JeopartyWeb.PartyLive.Game do
       |> assign(:jeopardy_daily_double, jeopardy_daily_double)
       |> assign(:jeopardy_completed_question_ids, jeopardy_completed_question_ids)
       |> assign(:jeopardy_board_complete, jeopardy_board_complete)
+      |> assign(:final_results_ready, final_ready)
+      |> assign(:final_winners, Jeopardy.winners(jeopardy_scores))
       |> assign(:jeopardy_daily_double_member, jeopardy_daily_double_member)
       |> assign(:jeopardy_clue_picker, jeopardy_clue_picker)
       |> assign(:jeopardy_daily_double_max_wager, jeopardy_daily_double_max_wager)
@@ -607,11 +707,12 @@ defmodule JeopartyWeb.PartyLive.Game do
         :daily_double_wager_form,
         to_form(%{"wager" => jeopardy_daily_double_max_wager}, as: :daily_double)
       )
-      |> stream(:fastest_finger_results, fastest_finger_results(party), reset: true)
-      |> stream(:click_race_results, click_race_results(party, members), reset: true)
+      |> stream(:fastest_finger_results, GameResults.fastest_finger_results(party), reset: true)
+      |> stream(:click_race_results, click_race_results, reset: true)
       |> stream(:jeopardy_attempts, jeopardy_attempts, reset: true)
       |> stream(:jeopardy_late_attempts, jeopardy_late_attempts, reset: true)
       |> stream(:jeopardy_scores, jeopardy_scores, reset: true)
+      |> stream(:final_standings, jeopardy_scores, reset: true)
       |> stream(:final_responses, final_responses, reset: true)
       |> schedule_jeopardy_player_sync()
 
@@ -639,6 +740,20 @@ defmodule JeopartyWeb.PartyLive.Game do
     else
       socket
     end
+  end
+
+  defp assign_final_player(socket, nil, _scores, _responses),
+    do: assign(socket, final_score: 0, final_max_wager: 0, final_response_submitted: false)
+
+  defp assign_final_player(socket, member, scores, responses) do
+    score = Enum.find(scores, &(&1.id == member.id))
+    submitted = Enum.any?(responses, &(&1.member_id == member.id))
+
+    assign(socket,
+      final_score: (score && score.score) || 0,
+      final_max_wager: max((score && score.score) || 0, 0),
+      final_response_submitted: submitted
+    )
   end
 
   defp schedule_dragon_timer(socket, party) do
@@ -739,39 +854,6 @@ defmodule JeopartyWeb.PartyLive.Game do
 
   defp avatar_collection_form(collection),
     do: to_form(%{"collection" => collection}, as: :avatar_collection)
-
-  defp fastest_finger_results(party) do
-    party
-    |> Parties.list_fastest_finger_results()
-    |> Enum.with_index(1)
-    |> Enum.map(fn {result, rank} -> Map.put(result, :rank, rank) end)
-  end
-
-  defp click_race_results(%{game_mode: "click_race"} = party, members) do
-    round_clicks = click_race_round_clicks(party, members)
-
-    members
-    |> Enum.sort_by(&{-Map.get(round_clicks, &1.id, 0), &1.id})
-    |> Enum.with_index(1)
-    |> Enum.map(fn {member, rank} ->
-      %{
-        id: member.id,
-        username: member.username,
-        avatar: member.user.avatar,
-        button_color: member.user.button_color,
-        clicks: Map.get(round_clicks, member.id, 0),
-        rank: rank
-      }
-    end)
-  end
-
-  defp click_race_results(_party, _members), do: []
-
-  defp click_race_round_clicks(%{game_started: false, game_armed: false} = party, _members),
-    do: Parties.click_race_round_clicks(party, party.round_number)
-
-  defp click_race_round_clicks(_party, members),
-    do: Map.new(members, &{&1.id, &1.round_clicks})
 
   defp delayed_start?(%{game_mode: game_mode}),
     do: game_mode in ["fastest_finger", "click_race"]

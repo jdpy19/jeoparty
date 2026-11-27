@@ -330,7 +330,12 @@ const RaceStartSound = {
 const DailyDoubleSound = {
   mounted() {
     this.audioContext = null
-    this.unlock = () => this.audioContext?.resume()
+    this.unlock = () => {
+      const AudioContext = window.AudioContext || window.webkitAudioContext
+      if (!AudioContext) return
+      this.audioContext ||= new AudioContext()
+      this.audioContext.resume()
+    }
     document.addEventListener("pointerdown", this.unlock, {once: true, passive: true})
     this.handleEvent("daily-double-revealed", () => this.play())
   },
@@ -405,6 +410,45 @@ const JeopardyBuzzSound = {
   },
 }
 
+const JeopardyResultSound = {
+  mounted() {
+    this.audioContext = null
+    this.unlock = () => {
+      const AudioContext = window.AudioContext || window.webkitAudioContext
+      if (!AudioContext) return
+      this.audioContext ||= new AudioContext()
+      this.audioContext.resume()
+    }
+    document.addEventListener("pointerdown", this.unlock, {once: true, passive: true})
+    this.handleEvent("jeopardy-result", ({result}) => this.play(result))
+  },
+  play(result) {
+    const AudioContext = window.AudioContext || window.webkitAudioContext
+    if (!AudioContext || !["correct", "incorrect"].includes(result)) return
+    this.audioContext ||= new AudioContext()
+    const context = this.audioContext
+    context.resume()
+    const notes = result === "correct" ? [659.25, 880] : [220, 164.81]
+    notes.forEach((frequency, index) => {
+      const start = context.currentTime + index * 0.16
+      const oscillator = context.createOscillator()
+      const gain = context.createGain()
+      oscillator.type = result === "correct" ? "sine" : "sawtooth"
+      oscillator.frequency.setValueAtTime(frequency, start)
+      gain.gain.setValueAtTime(0.0001, start)
+      gain.gain.exponentialRampToValueAtTime(0.16, start + 0.015)
+      gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.3)
+      oscillator.connect(gain).connect(context.destination)
+      oscillator.start(start)
+      oscillator.stop(start + 0.3)
+    })
+  },
+  destroyed() {
+    document.removeEventListener("pointerdown", this.unlock)
+    this.audioContext?.close()
+  },
+}
+
 const RemoteStartTimer = {
   mounted() {
     this.renderTime = () => {
@@ -425,7 +469,7 @@ const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, GamepadDPad, GamepadButton, PlayerGameButton, RaceStartSound, DailyDoubleSound, JeopardyBuzzSound, RemoteStartTimer, RecentlyKnightedArena, SignaturePad, CopyInviteLink},
+  hooks: {...colocatedHooks, GamepadDPad, GamepadButton, PlayerGameButton, RaceStartSound, DailyDoubleSound, JeopardyBuzzSound, JeopardyResultSound, RemoteStartTimer, RecentlyKnightedArena, SignaturePad, CopyInviteLink},
 })
 
 // Show progress bar on live navigation and form submits

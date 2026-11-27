@@ -332,6 +332,14 @@
   font-stretch: condensed;
 }
 
+#tv-display .jeopardy-category {
+  font-size: clamp(1rem, 1.5vw, 2rem);
+}
+
+#tv-display .jeopardy-value {
+  font-size: clamp(2.5rem, 4vw, 5rem);
+}
+
 .jeopardy-category {
   font-size: clamp(0.8rem, 1.65vw, 1.05rem);
   font-weight: 700;

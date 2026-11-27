@@ -21,6 +21,7 @@ defmodule JeopartyWeb.PartyLive.GameScreenComponents do
   attr :first_click, :any, default: nil
   attr :latest_round, :map, required: true
   attr :current_member, :any, default: nil
+  attr :current_race_result, :any, default: nil
   attr :current_rank, :any, default: nil
   attr :current_click_at, :any, default: nil
   attr :current_fast_result, :any, default: nil
@@ -43,6 +44,13 @@ defmodule JeopartyWeb.PartyLive.GameScreenComponents do
   attr :jeopardy_completed_question_ids, :list, required: true
   attr :jeopardy_board_complete, :boolean, required: true
   attr :daily_double_wager_form, :any, required: true
+  attr :final_response_form, :any, required: true
+  attr :final_response_submitted, :boolean, required: true
+  attr :final_response_error, :any, default: nil
+  attr :final_max_wager, :integer, required: true
+  attr :final_score, :integer, required: true
+  attr :final_results_ready, :boolean, required: true
+  attr :final_winners, :list, required: true
   attr :rest, :global, default: %{}
 
   def page(assigns) do
@@ -53,7 +61,10 @@ defmodule JeopartyWeb.PartyLive.GameScreenComponents do
       |> assign(:avatar_options, avatar_options(assigns.avatar_collection))
 
     ~H"""
-    <div class={screen_classes(@host?, @host_mobile_mode, @party, @first_click)} {@rest}>
+    <div
+      class={screen_classes(@host?, @host_mobile_mode, @party, @first_click, @jeopardy_session)}
+      {@rest}
+    >
       <.sound_hooks host?={@host?} host_mobile_mode={@host_mobile_mode} />
       <GameComponents.player_header
         :if={not @host?}
@@ -234,6 +245,8 @@ defmodule JeopartyWeb.PartyLive.GameScreenComponents do
       completed_question_ids={@context.jeopardy_completed_question_ids}
       scores={@context.streams.jeopardy_scores}
       final_responses={@context.streams.final_responses}
+      final_winners={@context.final_winners}
+      final_standings={@context.streams.final_standings}
     />
     """
   end
@@ -272,6 +285,35 @@ defmodule JeopartyWeb.PartyLive.GameScreenComponents do
     """
   end
 
+  defp experience(
+         %{context: %{screen: :player_jeopardy, jeopardy_session: %{phase: phase}}} =
+           assigns
+       )
+       when phase in ["final_results", "final_winner"] do
+    ~H"""
+    <div id="final-results-player" class="grid h-full place-items-center text-center">
+      <p class="text-2xl font-black">See the results on the TV</p>
+    </div>
+    """
+  end
+
+  defp experience(
+         %{
+           context: %{screen: :host_remote, party: %{game_mode: "click_race", game_started: true}}
+         } = assigns
+       ) do
+    ~H"""
+    <button
+      id="host-end-round-button"
+      type="button"
+      phx-click="end_round"
+      class="btn btn-primary w-full"
+    >
+      End round
+    </button>
+    """
+  end
+
   defp experience(%{context: %{screen: :host_remote}} = assigns) do
     ~H"""
     <JeopardyComponents.remote_controls
@@ -285,14 +327,56 @@ defmodule JeopartyWeb.PartyLive.GameScreenComponents do
       jeopardy_completed_question_ids={@context.jeopardy_completed_question_ids}
       jeopardy_board_complete={@context.jeopardy_board_complete}
       final_responses={@context.streams.final_responses}
+      final_results_ready={@context.final_results_ready}
       members={@context.members}
     />
+    """
+  end
+
+  defp experience(%{context: %{screen: :host_remote_lobby}} = assigns) do
+    ~H"""
+    <div
+      id="host-remote-lobby"
+      class="space-y-5 rounded-2xl border border-base-300 bg-base-100 p-6 text-center"
+    >
+      <p class="text-sm font-bold uppercase tracking-widest text-primary">Host remote</p>
+      <h2 class="text-3xl font-black">{@context.party.name}</h2>
+      <p class="text-base-content/65">
+        The TV is showing the lobby. Prepare a game when everyone is ready.
+      </p>
+      <button
+        id="remote-prepare-game"
+        type="button"
+        phx-click="prepare_remote_game"
+        class="btn btn-primary btn-lg w-full"
+      >
+        Prepare {if @context.party.game_queue == [],
+          do: Parties.game_mode_label(@context.party.game_mode),
+          else: "next game"}
+      </button>
+      <.link navigate={~p"/party/#{@context.party.code}"} class="btn btn-outline w-full">Manage party</.link>
+    </div>
     """
   end
 
   defp experience(%{context: %{screen: :player_knight}} = assigns) do
     ~H"""
     <KnightComponents.player_controller />
+    """
+  end
+
+  defp experience(
+         %{context: %{screen: :player_jeopardy, jeopardy_session: %{phase: "final_jeopardy"}}} =
+           assigns
+       ) do
+    ~H"""
+    <JeopardyComponents.final_player
+      form={@context.final_response_form}
+      submitted={@context.final_response_submitted}
+      error={@context.final_response_error}
+      max_wager={@context.final_max_wager}
+      score={@context.final_score}
+    />
     """
   end
 
@@ -339,6 +423,7 @@ defmodule JeopartyWeb.PartyLive.GameScreenComponents do
       state={@state}
       party={@context.party}
       member={@context.current_member}
+      result={@context.current_race_result}
       gamepad_type={@context.gamepad_type}
       button_class={@context.button_class}
     />
@@ -388,6 +473,13 @@ defmodule JeopartyWeb.PartyLive.GameScreenComponents do
        })
        when is_binary(winner_team),
        do: :host_knight
+
+  defp screen(%{
+         host?: true,
+         host_mobile_mode: true,
+         party: %{game_started: false, game_armed: false}
+       }),
+       do: :host_remote_lobby
 
   defp screen(%{host?: true, party: %{game_started: false, game_armed: false}}), do: :host_lobby
   defp screen(%{host?: true, host_mobile_mode: true}), do: :host_remote
@@ -454,14 +546,16 @@ defmodule JeopartyWeb.PartyLive.GameScreenComponents do
   defp avatar_options(collection),
     do: Enum.map(Avatar.options(collection), fn {label, key, _path} -> {label, key} end)
 
-  defp screen_classes(host?, host_mobile_mode, party, first_click) do
+  defp screen_classes(host?, host_mobile_mode, party, first_click, session) do
     [
       screen_background_class(host?, party, first_click),
       host? && "relative min-h-[calc(100vh-5rem)] px-2 py-2 sm:px-8 sm:py-14",
       host_mobile_mode &&
         "fixed inset-0 z-20 min-h-0 overflow-y-auto overscroll-contain bg-base-300 px-3 py-3",
-      not host? &&
-        "player-game-screen fixed inset-0 z-20 flex flex-col overflow-hidden overscroll-none [touch-action:none]"
+      not host? && session.phase != "final_jeopardy" &&
+        "player-game-screen fixed inset-0 z-20 flex flex-col overflow-hidden overscroll-none [touch-action:none]",
+      not host? && session.phase == "final_jeopardy" &&
+        "player-game-screen fixed inset-0 z-20 flex flex-col overflow-hidden"
     ]
   end
 
