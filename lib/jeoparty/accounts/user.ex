@@ -10,6 +10,8 @@ defmodule Jeoparty.Accounts.User do
     field :password, :string, virtual: true, redact: true
     field :hashed_password, :string, redact: true
     field :confirmed_at, :utc_datetime
+    field :onboarded_at, :utc_datetime
+    field :signature, :string, redact: true
     field :authenticated_at, :utc_datetime, virtual: true
 
     timestamps(type: :utc_datetime)
@@ -44,6 +46,29 @@ defmodule Jeoparty.Accounts.User do
       ~w(owl fox penguin lion tiger bear panda koala raccoon cat dog rabbit frog octopus llama flamingo lion_formal fox_formal owl_formal bear_formal wolf_formal stag_formal tiger_formal eagle_formal fox_feminine lioness_feminine owl_feminine rabbit_feminine panther_feminine swan_feminine deer_feminine wolf_feminine strawberry_bear banana_monkey blueberry_bunny orange_fox apple_cat grape_mouse lemon_chick pear_penguin kiwi_koala watermelon_frog peach_pig pineapple_hedgehog cherry_hamster coconut_otter mango_dog raspberry_raccoon avocado_turtle plum_owl)
     )
   end
+
+  def onboarding_changeset(user, attrs) do
+    user
+    |> profile_changeset(attrs)
+    |> cast(attrs, [:signature])
+    |> validate_required([:signature])
+    |> validate_length(:signature, max: 150_000, count: :bytes)
+    |> validate_change(:signature, &validate_signature/2)
+  end
+
+  def onboarding_complete?(%__MODULE__{} = user) do
+    not is_nil(user.onboarded_at) and is_binary(user.signature) and user.signature != ""
+  end
+
+  defp validate_signature(:signature, "data:image/png;base64," <> encoded)
+       when byte_size(encoded) <= 150_000 do
+    case Base.decode64(encoded) do
+      {:ok, <<137, 80, 78, 71, 13, 10, 26, 10, _::binary>>} -> []
+      _ -> [signature: "must be a drawing"]
+    end
+  end
+
+  defp validate_signature(:signature, _), do: [signature: "must be a drawing"]
 
   defp validate_email(changeset, opts) do
     changeset =

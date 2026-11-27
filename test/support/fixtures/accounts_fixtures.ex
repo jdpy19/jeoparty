@@ -9,6 +9,10 @@ defmodule Jeoparty.AccountsFixtures do
   def unique_user_email, do: "user#{System.unique_integer()}@example.com"
   def valid_user_password, do: "hello world!"
 
+  def signature_fixture,
+    do:
+      "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKZsAAAAASUVORK5CYII="
+
   def valid_user_attributes(attrs \\ %{}) do
     Enum.into(attrs, %{
       email: unique_user_email()
@@ -36,6 +40,11 @@ defmodule Jeoparty.AccountsFixtures do
       Accounts.login_user_by_magic_link(token)
 
     user
+    |> Ecto.Changeset.change(
+      onboarded_at: DateTime.utc_now(:second),
+      signature: signature_fixture()
+    )
+    |> Jeoparty.Repo.update!()
   end
 
   def user_scope_fixture do

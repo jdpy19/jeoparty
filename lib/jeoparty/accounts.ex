@@ -102,6 +102,13 @@ defmodule Jeoparty.Accounts do
 
   def change_user_profile(user, attrs \\ %{}), do: User.profile_changeset(user, attrs)
 
+  def complete_onboarding(%Jeoparty.Accounts.Scope{user: user}, attrs) do
+    user
+    |> User.onboarding_changeset(attrs)
+    |> Ecto.Changeset.put_change(:onboarded_at, DateTime.utc_now(:second))
+    |> Repo.update()
+  end
+
   def update_user_profile(user, attrs) do
     Repo.transaction(fn ->
       case Repo.update(User.profile_changeset(user, attrs)) do

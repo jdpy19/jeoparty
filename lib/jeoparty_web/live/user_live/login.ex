@@ -2,6 +2,7 @@ defmodule JeopartyWeb.UserLive.Login do
   use JeopartyWeb, :live_view
 
   alias Jeoparty.Accounts
+  alias JeopartyWeb.UserAuth
 
   @impl true
   def render(assigns) do
@@ -64,23 +65,31 @@ defmodule JeopartyWeb.UserLive.Login do
   end
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(params, _session, socket) do
     email =
       Phoenix.Flash.get(socket.assigns.flash, :email) ||
         get_in(socket.assigns, [:current_scope, Access.key(:user), Access.key(:email)])
 
     form = to_form(%{"email" => email}, as: "user")
 
-    {:ok, assign(socket, form: form, trigger_submit: false)}
+    {:ok,
+     assign(socket, form: form, trigger_submit: false, party_query: UserAuth.party_query(params))}
   end
 
   @impl true
   def handle_event("submit_magic", %{"user" => %{"email" => email}}, socket) do
+    query = socket.assigns.party_query
+
     case Accounts.get_or_register_user(email) do
       {:ok, user} ->
         Accounts.deliver_login_instructions(
           user,
-          &public_url(~p"/users/log-in/#{&1}", url(~p"/users/log-in/#{&1}"))
+          fn token ->
+            public_url(
+              ~p"/users/log-in/#{token}?#{query}",
+              url(~p"/users/log-in/#{token}?#{query}")
+            )
+          end
         )
 
       {:error, _changeset} ->
@@ -93,7 +102,7 @@ defmodule JeopartyWeb.UserLive.Login do
     {:noreply,
      socket
      |> put_flash(:info, info)
-     |> push_navigate(to: ~p"/users/log-in")}
+     |> push_navigate(to: ~p"/users/log-in?#{query}")}
   end
 
   defp local_mail_adapter? do

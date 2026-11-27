@@ -25,6 +25,23 @@ import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/jeoparty"
 import topbar from "../vendor/topbar"
 import {RecentlyKnightedArena} from "./recently_knighted"
+import {SignaturePad} from "./signature_pad"
+
+const CopyInviteLink = {
+  mounted() {
+    const status = this.el.querySelector("[aria-live]")
+    this.el.addEventListener("click", async event => {
+      if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+      event.preventDefault()
+      try {
+        await navigator.clipboard.writeText(this.el.href)
+        status.textContent = "Copied!"
+      } catch {
+        window.prompt("Copy this invitation link:", this.el.href)
+      }
+    })
+  }
+}
 
 // Paired with the server's 2.4-unit knight step: interpolation keeps motion
 // smooth while the lower update rate crosses the arena in about 4.2 seconds.
@@ -408,7 +425,7 @@ const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, GamepadDPad, GamepadButton, PlayerGameButton, RaceStartSound, DailyDoubleSound, JeopardyBuzzSound, RemoteStartTimer, RecentlyKnightedArena},
+  hooks: {...colocatedHooks, GamepadDPad, GamepadButton, PlayerGameButton, RaceStartSound, DailyDoubleSound, JeopardyBuzzSound, RemoteStartTimer, RecentlyKnightedArena, SignaturePad, CopyInviteLink},
 })
 
 // Show progress bar on live navigation and form submits

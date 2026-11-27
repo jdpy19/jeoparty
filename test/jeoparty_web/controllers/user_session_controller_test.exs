@@ -55,17 +55,16 @@ defmodule JeopartyWeb.UserSessionControllerTest do
         })
 
       assert get_session(conn, :user_token)
-      assert redirected_to(conn) == ~p"/"
+      assert redirected_to(conn) == ~p"/users/setup"
       assert Phoenix.Flash.get(conn.assigns.flash, :info) =~ "User confirmed successfully."
 
       assert Accounts.get_user!(user.id).confirmed_at
 
-      # Now do a logged in request and assert on the menu
-      conn = get(conn, ~p"/")
-      response = html_response(conn, 200)
-      assert response =~ user.email
-      assert response =~ ~p"/users/settings"
-      assert response =~ ~p"/users/log-out"
+      # A newly confirmed account enters focused setup without the navigation menu.
+      conn = get(conn, ~p"/users/setup")
+      document = conn |> html_response(200) |> LazyHTML.from_document()
+      assert Enum.count(LazyHTML.query(document, "#setup-name-form")) == 1
+      assert Enum.empty?(LazyHTML.query(document, "#app-navbar"))
     end
 
     test "redirects to login page when magic link is invalid", %{conn: conn} do

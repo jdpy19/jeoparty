@@ -68,7 +68,7 @@ defmodule JeopartyWeb.PartyLive.Join do
   end
 
   @impl true
-  def mount(%{"code" => code}, _session, socket) do
+  def mount(%{"code" => code} = params, _session, socket) do
     case Parties.get_party_by_code(code) do
       nil ->
         {:ok,
@@ -100,9 +100,23 @@ defmodule JeopartyWeb.PartyLive.Join do
             {:ok,
              socket
              |> assign(:party, party)
-             |> assign(:form, to_form(changeset, as: :join))}
+             |> assign(:form, to_form(changeset, as: :join))
+             |> maybe_auto_join(params)}
         end
     end
+  end
+
+  defp maybe_auto_join(socket, params) do
+    if connected?(socket) && params["party_code"] == socket.assigns.party.code do
+      send(self(), :auto_join)
+    end
+
+    socket
+  end
+
+  @impl true
+  def handle_info(:auto_join, socket) do
+    join(socket, socket.assigns.current_scope.user.username)
   end
 
   @impl true
@@ -112,6 +126,10 @@ defmodule JeopartyWeb.PartyLive.Join do
   end
 
   def handle_event("join", %{"join" => %{"username" => username}}, socket) do
+    join(socket, username)
+  end
+
+  defp join(socket, username) do
     case Parties.join_party(socket.assigns.current_scope, socket.assigns.party.code, username) do
       {:ok, _member} ->
         {:noreply, push_navigate(socket, to: ~p"/party/#{socket.assigns.party.code}/game")}
@@ -122,6 +140,10 @@ defmodule JeopartyWeb.PartyLive.Join do
       {:error, :banned} ->
         {:noreply,
          put_flash(socket, :error, "You are banned from that party. The host must unban you.")}
+
+      {:error, {:already_in_party, party}} ->
+        {:noreply,
+         put_flash(socket, :error, "You are already in an active party: #{party.name}.")}
 
       _ ->
         {:noreply, put_flash(socket, :error, "We could not join that party.")}

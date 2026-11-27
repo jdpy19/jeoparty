@@ -50,6 +50,17 @@ defmodule JeopartyWeb.PartyLive.Show do
                 <div class="mt-3 hidden max-w-full items-center rounded-xl border border-primary/20 bg-primary/10 px-4 py-3 font-mono text-xl font-bold tracking-[0.2em] text-primary sm:inline-flex sm:px-5 sm:text-2xl sm:tracking-[0.3em]">
                   {@party.code}
                 </div>
+                <a
+                  id="copy-party-invite-link"
+                  href={@join_url}
+                  phx-hook="CopyInviteLink"
+                  phx-update="ignore"
+                  class="mt-3 inline-flex min-h-11 items-center gap-2 rounded-xl px-3 text-sm font-semibold text-primary transition hover:bg-primary/10"
+                  aria-label="Copy party invitation link"
+                >
+                  <.icon name="hero-clipboard-document" class="size-5 shrink-0" />
+                  <span aria-live="polite">Copy link</span>
+                </a>
               </div>
               <div
                 id="party-qr"
@@ -186,7 +197,10 @@ defmodule JeopartyWeb.PartyLive.Show do
             socket = subscribe_to_party(socket, party)
 
             join_url =
-              public_url(~p"/party/#{party.code}/join", url(~p"/party/#{party.code}/join"))
+              public_url(
+                ~p"/party/#{party.code}/join?party_code=#{party.code}",
+                url(~p"/party/#{party.code}/join?party_code=#{party.code}")
+              )
 
             {:ok,
              socket

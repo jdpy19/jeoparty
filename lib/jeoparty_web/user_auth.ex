@@ -34,17 +34,38 @@ defmodule JeopartyWeb.UserAuth do
   @doc """
   Logs the user in.
 
-  Redirects to the session's `:user_return_to` path
-  or falls back to the `signed_in_path/1`.
+  Routes new users through account setup, then honors party invitations or the
+  session's `:user_return_to` path before falling back to the signed-in path.
   """
   def log_in_user(conn, user, params \\ %{}) do
     user_return_to = get_session(conn, :user_return_to)
+    query = party_query(params)
+
+    destination =
+      cond do
+        not Accounts.User.onboarding_complete?(user) -> ~p"/users/setup?#{query}"
+        map_size(query) > 0 -> after_setup_path(query)
+        true -> user_return_to || signed_in_path(conn)
+      end
 
     conn
     |> create_or_extend_session(user, params)
     |> delete_session(:user_return_to)
-    |> redirect(to: user_return_to || signed_in_path(conn))
+    |> redirect(to: destination)
   end
+
+  def party_query(%{"party_code" => code}) when is_binary(code) and byte_size(code) in 1..32 do
+    case String.upcase(String.trim(code)) do
+      "" -> %{}
+      normalized -> %{"party_code" => normalized}
+    end
+  end
+
+  def party_query(%{"code" => code}), do: party_query(%{"party_code" => code})
+  def party_query(_), do: %{}
+
+  def after_setup_path(%{"party_code" => code} = query), do: ~p"/party/#{code}/join?#{query}"
+  def after_setup_path(_), do: ~p"/"
 
   @doc """
   Logs the user out.
@@ -221,18 +242,24 @@ defmodule JeopartyWeb.UserAuth do
     {:cont, mount_current_scope(socket, session)}
   end
 
-  def on_mount(:require_authenticated, _params, session, socket) do
+  def on_mount(:require_authenticated, params, session, socket) do
     socket = mount_current_scope(socket, session)
+    query = party_query(params)
 
-    if socket.assigns.current_scope && socket.assigns.current_scope.user do
-      {:cont, socket}
-    else
-      socket =
-        socket
-        |> Phoenix.LiveView.put_flash(:error, "You must log in to access this page.")
-        |> Phoenix.LiveView.redirect(to: ~p"/users/log-in")
+    case socket.assigns.current_scope do
+      nil ->
+        {:halt,
+         socket
+         |> Phoenix.LiveView.put_flash(:error, "You must log in to access this page.")
+         |> Phoenix.LiveView.redirect(to: ~p"/users/log-in?#{query}")}
 
-      {:halt, socket}
+      %Scope{user: user} ->
+        if socket.view == JeopartyWeb.UserLive.Onboarding or
+             Accounts.User.onboarding_complete?(user) do
+          {:cont, socket}
+        else
+          {:halt, Phoenix.LiveView.redirect(socket, to: ~p"/users/setup?#{query}")}
+        end
     end
   end
 
@@ -280,7 +307,7 @@ defmodule JeopartyWeb.UserAuth do
       conn
       |> put_flash(:error, "You must log in to access this page.")
       |> maybe_store_return_to()
-      |> redirect(to: ~p"/users/log-in")
+      |> redirect(to: ~p"/users/log-in?#{party_query(conn.params)}")
       |> halt()
     end
   end

@@ -163,6 +163,13 @@ defmodule JeopartyWeb.PartyLive.ShowTest do
            )
 
     assert has_element?(view, "#mobile-party-code-qr-trigger[class*='sm:hidden']")
+
+    assert has_element?(
+             view,
+             "#copy-party-invite-link[href$='/party/#{party.code}/join?party_code=#{party.code}']",
+             "Copy link"
+           )
+
     refute has_element?(view, "#mobile-party-qr-modal")
 
     view |> element("#mobile-party-code-qr-trigger") |> render_click()

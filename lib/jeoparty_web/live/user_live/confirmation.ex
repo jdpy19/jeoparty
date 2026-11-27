@@ -2,6 +2,7 @@ defmodule JeopartyWeb.UserLive.Confirmation do
   use JeopartyWeb, :live_view
 
   alias Jeoparty.Accounts
+  alias JeopartyWeb.UserAuth
 
   @impl true
   def render(assigns) do
@@ -22,6 +23,7 @@ defmodule JeopartyWeb.UserLive.Confirmation do
           phx-trigger-action={@trigger_submit}
         >
           <input type="hidden" name={@form[:token].name} value={@form[:token].value} />
+          <.input :if={@party_code} type="hidden" field={@form[:party_code]} value={@party_code} />
           <.button
             name={@form[:remember_me].name}
             value="true"
@@ -45,6 +47,7 @@ defmodule JeopartyWeb.UserLive.Confirmation do
           phx-trigger-action={@trigger_submit}
         >
           <input type="hidden" name={@form[:token].name} value={@form[:token].value} />
+          <.input :if={@party_code} type="hidden" field={@form[:party_code]} value={@party_code} />
           <%= if @current_scope do %>
             <.button phx-disable-with="Logging in..." class="btn btn-primary w-full">
               Log in
@@ -73,17 +76,24 @@ defmodule JeopartyWeb.UserLive.Confirmation do
   end
 
   @impl true
-  def mount(%{"token" => token}, _session, socket) do
-    if user = Accounts.get_user_by_magic_link_token(token) do
-      form = to_form(%{"token" => token}, as: "user")
+  def mount(%{"token" => token} = params, _session, socket) do
+    query = UserAuth.party_query(params)
 
-      {:ok, assign(socket, user: user, form: form, trigger_submit: false),
-       temporary_assigns: [form: nil]}
+    if user = Accounts.get_user_by_magic_link_token(token) do
+      form = to_form(Map.put(query, "token", token), as: "user")
+
+      {:ok,
+       assign(socket,
+         user: user,
+         form: form,
+         trigger_submit: false,
+         party_code: query["party_code"]
+       ), temporary_assigns: [form: nil]}
     else
       {:ok,
        socket
        |> put_flash(:error, "Magic link is invalid or it has expired.")
-       |> push_navigate(to: ~p"/users/log-in")}
+       |> push_navigate(to: ~p"/users/log-in?#{query}")}
     end
   end
 

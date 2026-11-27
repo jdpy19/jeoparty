@@ -25,7 +25,7 @@ defmodule JeopartyWeb.UserSessionController do
       _ ->
         conn
         |> put_flash(:error, "The link is invalid or it has expired.")
-        |> redirect(to: ~p"/users/log-in")
+        |> redirect(to: ~p"/users/log-in?#{UserAuth.party_query(user_params)}")
     end
   end
 

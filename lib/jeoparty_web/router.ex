@@ -58,6 +58,7 @@ defmodule JeopartyWeb.Router do
       live "/decks/new", DeckLive.Edit, :new
       live "/decks/:id", DeckLive.Edit, :edit
       live "/users/settings", UserLive.Settings, :edit
+      live "/users/setup", UserLive.Onboarding, :setup
     end
   end
 
